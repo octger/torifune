@@ -1,0 +1,97 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Torifune.ViewModels"
+        xmlns:transfer="using:Torifune.Core.Services.Transfer"
+        x:Class="Torifune.Desktop.RandomTransferWindow"
+        x:DataType="vm:RandomTransferViewModel"
+        Title="Torifune — ランダムSD転送"
+        Icon="/Assets/torifune-icon.ico"
+        Width="1060" Height="860" MinWidth="780" MinHeight="620"
+        WindowStartupLocation="CenterOwner">
+  <Grid Margin="20" RowDefinitions="Auto,*,Auto" RowSpacing="12">
+    <StackPanel Spacing="6">
+      <TextBlock Classes="h1" Text="ランダムSD転送" />
+      <TextBlock Text="元動画を保持して転送します。まずプレビュー（ドライラン）で対象・順序・削除予定を確認してください。"
+                 TextWrapping="Wrap" />
+    </StackPanel>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Spacing="12">
+        <Border Classes="card">
+          <StackPanel Spacing="10" IsEnabled="{Binding !IsBusy}">
+            <Grid ColumnDefinitions="120,*,Auto" ColumnSpacing="8">
+              <TextBlock Text="コピー元" VerticalAlignment="Center" />
+              <TextBox x:Name="SourceDirectoryInput" Grid.Column="1" Text="{Binding SourceDirectory}" PlaceholderText="ダウンロード・再変換済み動画のフォルダ" />
+              <Button Grid.Column="2" Content="参照..." Click="BrowseSource_Click" />
+            </Grid>
+            <Grid ColumnDefinitions="120,*,Auto" ColumnSpacing="8">
+              <TextBlock Text="転送先（SD）" VerticalAlignment="Center" />
+              <TextBox x:Name="DestinationDirectoryInput" Grid.Column="1" Text="{Binding DestinationDirectory}" PlaceholderText="SDのドライブまたは専用フォルダの絶対パス" />
+              <Button Grid.Column="2" Content="参照..." Click="BrowseDestination_Click" />
+            </Grid>
+            <Grid ColumnDefinitions="120,*,Auto" ColumnSpacing="8">
+              <TextBlock Text="拡張子" VerticalAlignment="Center" />
+              <TextBox Grid.Column="1" Text="{Binding Extensions}" PlaceholderText="mp4,m4v,mov（空欄なら全ファイル）" />
+              <CheckBox Grid.Column="2" Content="サブフォルダも含む" IsChecked="{Binding Recursive}" />
+            </Grid>
+            <Grid ColumnDefinitions="120,*,110,100" ColumnSpacing="8">
+              <TextBlock Text="シード（任意）" VerticalAlignment="Center" />
+              <TextBox Grid.Column="1" Text="{Binding SeedText}" PlaceholderText="空欄なら自動生成。使用値はレポートに記録" />
+              <TextBlock Grid.Column="2" Text="アーティスト間隔" VerticalAlignment="Center" />
+              <TextBox Grid.Column="3" Text="{Binding ArtistCooldownText}" />
+            </Grid>
+            <TextBlock Classes="muted" TextWrapping="Wrap"
+                       Text="「曲名 - アーティスト名」を解析し、直近の指定曲数との重複を避けます。0で制約なし。不明な名前は対象外、回避不可能な場合は重複を最小化します。" />
+            <CheckBox Content="カーナビ向けMP4へ変換して転送（FFmpeg / FFprobeが必要）" IsChecked="{Binding Transcode}" />
+            <StackPanel Orientation="Horizontal" Spacing="10" IsEnabled="{Binding Transcode}">
+              <TextBlock Text="H.264 profile" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding VideoProfiles}" SelectedItem="{Binding VideoProfile}" Width="130" />
+              <TextBlock Text="level" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding VideoLevels}" SelectedItem="{Binding VideoLevel}" Width="100" />
+            </StackPanel>
+            <TextBlock Classes="muted" TextWrapping="Wrap"
+                       Text="変換: 最大1280×720 / 30fps、H.264 / yuv420p、AAC 192kbps / 44.1kHz / 2ch。通常コピーではFFmpegもPythonも不要です。" />
+            <CheckBox Content="新規ファイルがある場合、転送先を全消去して再配置する" IsChecked="{Binding ResetWhenNewFilesExist}" />
+            <TextBlock Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap"
+                       Text="全消去は動画以外も対象です（System Volume Informationは保持）。途中で中止・失敗しても削除済みデータは復元できません。必ず転送専用のSD・フォルダを選んでください。" />
+          </StackPanel>
+        </Border>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Content="プレビュー作成（書き込みなし）" Command="{Binding CreatePreviewCommand}" />
+          <Button Content="プレビュー中止" Command="{Binding CreatePreviewCancelCommand}" IsVisible="{Binding IsPreviewing}" />
+          <Button Content="レポートを開く" Command="{Binding OpenReportCommand}" />
+        </StackPanel>
+        <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" />
+        <ListBox x:Name="TransferEntriesList" ItemsSource="{Binding Entries}" Height="210">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="transfer:TransferEntry">
+              <StackPanel Margin="4" Spacing="3">
+                <TextBlock Text="{Binding Description}" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding Source.Path}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Source.Path}" />
+                <TextBlock Text="{Binding Destination}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Destination}" Classes="muted" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <Border Classes="card" IsVisible="{Binding RequiresResetConfirmation}">
+          <StackPanel Spacing="8">
+            <TextBlock Text="全消去する転送先" FontWeight="Bold" Foreground="{DynamicResource ErrorBrush}" />
+            <TextBlock Text="{Binding ResetDestination}" TextWrapping="Wrap" />
+            <ListBox ItemsSource="{Binding DeletionPaths}" Height="120" />
+            <CheckBox Content="上記の転送先と削除予定を確認し、全消去・再配置を許可する"
+                      IsChecked="{Binding ConfirmReset}" IsEnabled="{Binding !IsBusy}" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+    <StackPanel Grid.Row="2" Spacing="8">
+      <ProgressBar Value="{Binding ProgressPercent}" Maximum="100" Height="6" IsIndeterminate="{Binding IsPreviewing}" />
+      <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" MaxHeight="90" />
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <Button x:Name="StartTransferButton" Content="このプレビューで転送開始" Classes="primary" Command="{Binding StartTransferCommand}" />
+        <Button Content="転送中止" Command="{Binding StartTransferCancelCommand}" />
+      </StackPanel>
+      <TextBlock Classes="muted" TextWrapping="Wrap"
+                 Text="上限: 合計9999ファイル / 1ファイル2GiB / 1フォルダ255ファイル / 3000フォルダ / 8階層。再生順はSD再生機器の仕様にも依存します。" />
+    </StackPanel>
+  </Grid>
+</Window>

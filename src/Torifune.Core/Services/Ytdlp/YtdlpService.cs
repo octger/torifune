@@ -212,13 +212,14 @@ public sealed class YtdlpService : IYtdlpProcessService
                     errorLines));
         }
 
-        if (options.NormalizeAudio || options.UpscaleToFhd)
+        if (options.NormalizeAudio || options.UpscaleToFhd || options.ExcludeExtraMediaStreams)
         {
             _logger.LogInformation(
-                "Media post-processing begin: path={Path}, normalize={Normalize}, upscaleToFhd={Upscale}",
+                "Media post-processing begin: path={Path}, normalize={Normalize}, upscaleToFhd={Upscale}, excludeExtraStreams={ExcludeExtraStreams}",
                 outputPath,
                 options.NormalizeAudio,
-                options.UpscaleToFhd);
+                options.UpscaleToFhd,
+                options.ExcludeExtraMediaStreams);
             var postProcessingOptions = new MediaPostProcessingOptions(
                 options.NormalizeAudio,
                 options.UpscaleToFhd,
@@ -227,7 +228,9 @@ public sealed class YtdlpService : IYtdlpProcessService
                 options.TargetTruePeakDb,
                 192,
                 options.NormalizeStartTimeSeconds,
-                options.NormalizeEndTimeSeconds);
+                options.NormalizeEndTimeSeconds,
+                options.NormalizationMode,
+                options.ExcludeExtraMediaStreams);
             var postProcessingProgress = new InlineProgress<MediaPostProcessingProgress>(value =>
                 progress?.Report(new DownloadProgress(
                     value.IsUpscaling ? DownloadState.Upscaling : DownloadState.Normalizing,

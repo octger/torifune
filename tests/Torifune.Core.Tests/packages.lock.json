@@ -380,7 +380,7 @@
           "LibVLCSharp.Avalonia": "[3.10.2, )",
           "Microsoft.Extensions.DependencyInjection": "[10.0.14, )",
           "Microsoft.Extensions.Logging": "[10.0.14, )",
-          "Torifune.ViewModels": "[1.0.0, )",
+          "Torifune.ViewModels": "[1.1.0, )",
           "VideoLAN.LibVLC.Windows": "[3.0.24, )"
         }
       },
@@ -394,7 +394,7 @@
         "type": "Project",
         "dependencies": {
           "CommunityToolkit.Mvvm": "[8.4.2, )",
-          "Torifune.Core": "[1.0.0, )"
+          "Torifune.Core": "[1.1.0, )"
         }
       }
     }

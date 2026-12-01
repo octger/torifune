@@ -53,8 +53,31 @@ public class AudioNormalizationTests
         Assert.Equal(
             "loudnorm=I=-16:LRA=11:TP=-1.5" +
             ":measured_I=-23.47:measured_LRA=6.8:measured_TP=-3.12" +
-            ":measured_thresh=-33.91:offset=0.02:linear=true:print_format=summary",
+            ":measured_thresh=-33.91:offset=0.02:linear=true:print_format=summary" +
+            ",alimiter=limit=0.95:level=false:attack=5:release=50",
             filter);
+    }
+
+    [Fact]
+    public void BuildApplyFilter_標準モードはピーク制限を含む()
+    {
+        var options = new AudioNormalizationOptions(-16, 11, -1.5, NormalizationMode: AudioNormalizationMode.Standard);
+        var measurement = new LoudnormMeasurement(-23.47, -3.12, 6.8, -33.91, 0.02);
+
+        var filter = AudioNormalizationService.BuildApplyFilter(options, measurement);
+
+        Assert.Contains("alimiter=limit=0.95:level=false:attack=5:release=50", filter);
+    }
+
+    [Fact]
+    public void BuildApplyFilter_再正規化軽量モードは柔らかい制限を適用する()
+    {
+        var options = new AudioNormalizationOptions(-16, 11, -1.5, NormalizationMode: AudioNormalizationMode.LightReNormalize);
+        var measurement = new LoudnormMeasurement(-23.47, -3.12, 6.8, -33.91, 0.02);
+
+        var filter = AudioNormalizationService.BuildApplyFilter(options, measurement);
+
+        Assert.Contains("alimiter=limit=0.98:level=false:attack=2:release=80", filter);
     }
 
     [Fact]

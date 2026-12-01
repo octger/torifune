@@ -40,6 +40,29 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
             throw new FileNotFoundException("後処理対象ファイルが見つかりません。", mediaPath);
         }
 
+        using var gate = await MediaFileGate
+            .EnterAsync(
+                mediaPath,
+                () => progress?.Report(new MediaPostProcessingProgress(
+                    "同じ動画の別の処理が終わるのを待っています...",
+                    IsUpscaling: false)),
+                ct)
+            .ConfigureAwait(false);
+        return await ProcessCoreAsync(mediaPath, options, progress, ct).ConfigureAwait(false);
+    }
+
+    private async Task<MediaPostProcessingResult> ProcessCoreAsync(
+        string mediaPath,
+        MediaPostProcessingOptions options,
+        IProgress<MediaPostProcessingProgress>? progress,
+        CancellationToken ct)
+    {
+        // 待っている間に先の処理が元ファイルを置き換えることがある。
+        if (!File.Exists(mediaPath))
+        {
+            throw new FileNotFoundException("後処理対象ファイルが見つかりません。", mediaPath);
+        }
+
         var media = await ProbeAsync(mediaPath, ct).ConfigureAwait(false);
         var processingTimeout = ResolveProcessingTimeout(media.Duration);
         var needsUpscale = options.UpscaleToFhd &&
@@ -57,11 +80,21 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
                     options.TargetTruePeakDb,
                     options.AudioBitrateKbps,
                     options.NormalizeStartTimeSeconds,
-                    options.NormalizeEndTimeSeconds);
+                    options.NormalizeEndTimeSeconds,
+                    options.NormalizationMode);
                 var normalizationProgress = new InlineProgress<AudioNormalizationProgress>(value =>
                     progress?.Report(new MediaPostProcessingProgress(value.Message, IsUpscaling: false)));
                 await _audioNormalization
                     .NormalizeAsync(mediaPath, normalizationOptions, normalizationProgress, ct)
+                    .ConfigureAwait(false);
+            }
+
+            if (options.ExcludeExtraMediaStreams)
+            {
+                progress?.Report(new MediaPostProcessingProgress(
+                    "追加メディアストリームを除外しています...",
+                    IsUpscaling: false));
+                await RemuxPrimaryStreamsAsync(mediaPath, media.Duration, processingTimeout, ct)
                     .ConfigureAwait(false);
             }
 
@@ -94,7 +127,8 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
                 options.TargetTruePeakDb,
                 options.AudioBitrateKbps,
                 options.NormalizeStartTimeSeconds,
-                options.NormalizeEndTimeSeconds);
+                options.NormalizeEndTimeSeconds,
+                options.NormalizationMode);
             var analysis = await RunFfmpegAsync(
                 [
                     "-hide_banner", "-nostats", "-i", mediaPath,
@@ -114,6 +148,7 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
         }
 
         var outputPath = ResolveOutputPath(mediaPath);
+        var isInPlace = string.Equals(outputPath, mediaPath, StringComparison.OrdinalIgnoreCase);
         var tempPath = BuildTempPath(outputPath);
         try
         {
@@ -135,16 +170,18 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
                 throw new InvalidOperationException(
                     "FHD変換済みファイルの生成に失敗しました。" + SummarizeError(conversion.StandardError));
             }
+            LogFfmpegWarnings("FHD変換", conversion.StandardError);
 
             var converted = await ProbeAsync(tempPath, ct).ConfigureAwait(false);
+            MediaOutputIntegrity.ValidateDuration(media.Duration, converted.Duration);
             if (converted.VideoWidth != TargetWidth || converted.VideoHeight != TargetHeight)
             {
                 throw new InvalidOperationException(
                     $"FHD変換後の解像度が不正です: {converted.VideoWidth}x{converted.VideoHeight}");
             }
 
-            File.Move(tempPath, outputPath, overwrite: true);
-            if (!string.Equals(outputPath, mediaPath, StringComparison.OrdinalIgnoreCase) && File.Exists(mediaPath))
+            File.Move(tempPath, outputPath, overwrite: isInPlace);
+            if (!isInPlace && File.Exists(mediaPath))
             {
                 File.Delete(mediaPath);
             }
@@ -177,6 +214,55 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
         }
     }
 
+    private async Task RemuxPrimaryStreamsAsync(
+        string mediaPath,
+        TimeSpan? inputDuration,
+        TimeSpan processingTimeout,
+        CancellationToken ct)
+    {
+        var extension = Path.GetExtension(mediaPath);
+        if (string.IsNullOrWhiteSpace(extension))
+        {
+            throw new InvalidOperationException("追加ストリーム除外の出力コンテナを判定できません。");
+        }
+
+        var tempPath = Path.Combine(
+            Path.GetDirectoryName(mediaPath)!,
+            Path.GetFileNameWithoutExtension(mediaPath) + ".torifune-primary-streams" + extension);
+
+        try
+        {
+            var remux = await RunFfmpegAsync(
+                BuildPrimaryStreamRemuxArguments(mediaPath, tempPath),
+                processingTimeout,
+                ct).ConfigureAwait(false);
+            if (remux.ExitCode != 0 || !File.Exists(tempPath))
+            {
+                throw new InvalidOperationException(
+                    "追加ストリーム除外済みファイルの生成に失敗しました。" + SummarizeError(remux.StandardError));
+            }
+            LogFfmpegWarnings("追加ストリーム除外", remux.StandardError);
+
+            var remuxed = await ProbeAsync(tempPath, ct).ConfigureAwait(false);
+            MediaOutputIntegrity.ValidateDuration(inputDuration, remuxed.Duration);
+            File.Move(tempPath, mediaPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (IOException ex)
+                {
+                    _logger.LogWarning(ex, "追加ストリーム除外一時ファイルの削除に失敗: {Path}", tempPath);
+                }
+            }
+        }
+    }
+
     public static bool ShouldUpscaleToFhd(int width, int height) =>
         width > 0 && height > 0 &&
         (width < TargetWidth || height < TargetHeight) &&
@@ -193,9 +279,9 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
     {
         var args = new List<string>
         {
-            "-hide_banner", "-nostats", "-y",
+            "-hide_banner", "-nostats", "-loglevel", "warning", "-y",
             "-i", inputPath,
-            "-map", "0:v:0",
+            "-map", "0:V:0",
         };
         if (hasAudio)
         {
@@ -240,6 +326,34 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
         {
             args.AddRange(["-movflags", "+faststart"]);
         }
+        args.Add(outputPath);
+        return args;
+    }
+
+    internal static IReadOnlyList<string> BuildPrimaryStreamRemuxArguments(
+        string inputPath,
+        string outputPath)
+    {
+        var args = new List<string>
+        {
+            "-hide_banner", "-nostats", "-loglevel", "warning", "-y",
+            "-i", inputPath,
+            "-map", "0:V:0?",
+            "-map", "0:a:0?",
+            "-map_metadata", "0",
+            "-map_chapters", "0",
+            "-c", "copy",
+            "-max_muxing_queue_size", "4096",
+        };
+
+        var extension = Path.GetExtension(outputPath);
+        if (extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".m4v", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".mov", StringComparison.OrdinalIgnoreCase))
+        {
+            args.AddRange(["-movflags", "+faststart"]);
+        }
+
         args.Add(outputPath);
         return args;
     }
@@ -291,7 +405,9 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
 
             using var document = JsonDocument.Parse(stdout);
             var streams = document.RootElement.GetProperty("streams").EnumerateArray().ToArray();
-            var video = streams.FirstOrDefault(stream => GetString(stream, "codec_type") == "video");
+            // カバー画像（attached_pic）は映像として扱わない。FFmpeg の 0:V と同じ選び方にする。
+            var video = streams.FirstOrDefault(stream =>
+                GetString(stream, "codec_type") == "video" && !IsAttachedPicture(stream));
             var audio = streams.FirstOrDefault(stream => GetString(stream, "codec_type") == "audio");
             return new MediaProbe(
                 GetInt(video, "width"),
@@ -362,14 +478,26 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
     private static string ResolveOutputPath(string mediaPath)
     {
         var extension = Path.GetExtension(mediaPath);
-        return extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
-               extension.Equals(".m4v", StringComparison.OrdinalIgnoreCase) ||
-               extension.Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
-               extension.Equals(".mkv", StringComparison.OrdinalIgnoreCase)
-            ? mediaPath
-            : Path.Combine(
-                Path.GetDirectoryName(mediaPath)!,
-                Path.GetFileNameWithoutExtension(mediaPath) + ".fhd.mp4");
+        if (extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".m4v", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".mkv", StringComparison.OrdinalIgnoreCase))
+        {
+            return mediaPath;
+        }
+
+        // 既存の同名ファイル（別の元動画から作った .fhd.mp4 など）は上書きしない。
+        var directory = Path.GetDirectoryName(mediaPath)!;
+        var stem = Path.GetFileNameWithoutExtension(mediaPath);
+        for (var index = 1; ; index++)
+        {
+            var suffix = index == 1 ? ".fhd" : $".fhd-{index}";
+            var candidate = Path.Combine(directory, stem + suffix + ".mp4");
+            if (!File.Exists(candidate) && !Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
     }
 
     private static string BuildTempPath(string outputPath) => Path.Combine(
@@ -378,6 +506,10 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
 
     private static int ResolveOutputSampleRate(int? inputSampleRate) =>
         inputSampleRate is >= 48000 ? 48000 : 44100;
+
+    private static bool IsAttachedPicture(JsonElement stream) =>
+        stream.TryGetProperty("disposition", out var disposition) &&
+        GetInt(disposition, "attached_pic") == 1;
 
     private static string? GetString(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var property)
@@ -442,6 +574,14 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
             .Select(value => value.Trim())
             .LastOrDefault();
         return line is null ? string.Empty : $" ({line})";
+    }
+
+    private void LogFfmpegWarnings(string operation, string standardError)
+    {
+        if (MediaOutputIntegrity.SummarizeWarnings(standardError) is { } warnings)
+        {
+            _logger.LogWarning("FFmpeg {Operation} warning: {Warnings}", operation, warnings);
+        }
     }
 
     private sealed record MediaProbe(

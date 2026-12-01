@@ -1,5 +1,15 @@
 namespace Torifune.Core.Services.Normalization;
 
+/// <summary>
+/// 音声正規化の動作モード。
+/// Standard は通常の loudnorm + ピーク抑制を使い、LightReNormalize は既に正規化済みのファイルを再処理する際に音質劣化を抑える。
+/// </summary>
+public enum AudioNormalizationMode
+{
+    Standard,
+    LightReNormalize,
+}
+
 /// <summary>音声ラウドネス正規化の設定。</summary>
 public sealed record AudioNormalizationOptions(
     double IntegratedLoudnessLufs,
@@ -7,7 +17,8 @@ public sealed record AudioNormalizationOptions(
     double TruePeakDb,
     int AudioBitrateKbps = 192,
     double? StartTimeSeconds = null,
-    double? EndTimeSeconds = null);
+    double? EndTimeSeconds = null,
+    AudioNormalizationMode NormalizationMode = AudioNormalizationMode.Standard);
 
 /// <summary>正規化処理の現在段階。</summary>
 public sealed record AudioNormalizationProgress(string Message);
