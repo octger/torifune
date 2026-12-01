@@ -1,3 +1,5 @@
+using Torifune.Core.Services.Normalization;
+
 namespace Torifune.Core.Models;
 
 /// <summary>
@@ -48,6 +50,9 @@ public sealed record DownloadOptions
     /// <summary>FHD未満の映像をアスペクト比維持で1920x1080へ変換する。</summary>
     public bool UpscaleToFhd { get; init; }
 
+    /// <summary>出力時に先頭の映像/音声だけを残し、サムネイル等の追加ストリームを除外する。</summary>
+    public bool ExcludeExtraMediaStreams { get; init; }
+
     /// <summary>正規化後の統合ラウドネス目標(LUFS)。オンライン動画向けの既定は -16。</summary>
     public double TargetLoudnessLufs { get; init; } = -16.0;
 
@@ -62,4 +67,7 @@ public sealed record DownloadOptions
 
     /// <summary>正規化処理を適用する終了時刻(秒)。null の場合は末尾まで。</summary>
     public double? NormalizeEndTimeSeconds { get; init; }
+
+    /// <summary>音声正規化の動作モード。既に正規化済みのファイルの再処理では LightReNormalize を推奨。</summary>
+    public AudioNormalizationMode NormalizationMode { get; init; } = AudioNormalizationMode.Standard;
 }

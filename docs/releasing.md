@@ -16,7 +16,7 @@ dotnet restore Torifune.slnx --locked-mode
 dotnet format Torifune.slnx --verify-no-changes --no-restore
 dotnet build Torifune.slnx -c Release --no-restore /nr:false
 dotnet test tests/Torifune.Core.Tests/Torifune.Core.Tests.csproj -c Release --no-build
-./scripts/publish.ps1 -Version 1.0.0
+./scripts/publish.ps1 -Version 1.1.0
 ```
 
 The publish script creates these files under `artifacts/release`:
@@ -32,7 +32,7 @@ For local signing, install the Windows SDK, set the certificate password only in
 
 ```powershell
 $env:TORIFUNE_CERTIFICATE_PASSWORD = '<enter locally>'
-./scripts/publish.ps1 -Version 1.0.0 -CertificatePath C:\secure\torifune.pfx
+./scripts/publish.ps1 -Version 1.1.0 -CertificatePath C:\secure\torifune.pfx
 Remove-Item Env:TORIFUNE_CERTIFICATE_PASSWORD
 ```
 
@@ -48,8 +48,8 @@ Without these secrets, the workflow creates an unsigned ZIP. Windows SmartScreen
 Push an annotated semantic-version tag:
 
 ```powershell
-git tag -a v1.0.0 -m "Torifune 1.0.0"
-git push origin v1.0.0
+git tag -a v1.1.0 -m "Torifune 1.1.0"
+git push origin v1.1.0
 ```
 
 The release workflow reruns tests, creates the archive and checksum, optionally signs `Torifune.exe`, and uploads the artifacts to GitHub Releases.

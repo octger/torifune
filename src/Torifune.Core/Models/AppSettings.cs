@@ -1,3 +1,5 @@
+using Torifune.Core.Services.Normalization;
+
 namespace Torifune.Core.Models;
 
 /// <summary>アプリ全体の既定設定。</summary>
@@ -9,8 +11,14 @@ public sealed record AppSettings
     /// <summary>新規追加時に音声正規化を既定で有効化するか。</summary>
     public bool DefaultNormalizeAudio { get; init; } = true;
 
+    /// <summary>新規追加時の音声正規化方式。</summary>
+    public AudioNormalizationMode DefaultNormalizationMode { get; init; } = AudioNormalizationMode.Standard;
+
     /// <summary>新規追加時にFHD未満の映像を1920x1080へ変換するか。</summary>
     public bool DefaultUpscaleToFhd { get; init; }
+
+    /// <summary>新規追加時にサムネイル等の追加メディアストリームを除外するか。</summary>
+    public bool DefaultExcludeExtraMediaStreams { get; init; }
 
     /// <summary>音量正規化時の目標統合ラウドネス (LUFS)。</summary>
     public double DefaultTargetLoudnessLufs { get; init; } = -14.0;

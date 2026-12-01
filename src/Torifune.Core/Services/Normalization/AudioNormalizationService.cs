@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Torifune.Core.Services.PostProcessing;
 using Torifune.Core.Services.Tools;
 
 namespace Torifune.Core.Services.Normalization;
@@ -35,6 +36,7 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
         }
 
         ValidateOptions(options);
+        var inputDuration = await ProbeDurationAsync(mediaPath, ct).ConfigureAwait(false);
         progress?.Report(new AudioNormalizationProgress("音量を解析中 (1/2)..."));
 
         var analysisFilter = BuildAnalysisFilter(options);
@@ -92,7 +94,7 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
             var applyFilter = BuildApplyFilter(options, measurement);
             var applyArgs = new List<string>
             {
-                "-hide_banner", "-nostats", "-y", "-i", mediaPath,
+                "-hide_banner", "-nostats", "-loglevel", "warning", "-y", "-i", mediaPath,
                 "-map", "0",
                 "-map_metadata", "0",
                 "-map_chapters", "0",
@@ -116,6 +118,10 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
                 throw new AudioNormalizationException(
                     "正規化済みファイルの生成に失敗しました。" + SummarizeError(apply.StandardError));
             }
+            LogFfmpegWarnings("音声正規化", apply.StandardError);
+
+            var outputDuration = await ProbeDurationAsync(tempPath, ct).ConfigureAwait(false);
+            MediaOutputIntegrity.ValidateDuration(inputDuration, outputDuration);
 
             File.Move(tempPath, mediaPath, overwrite: true);
             progress?.Report(new AudioNormalizationProgress("音声の正規化が完了しました"));
@@ -137,14 +143,25 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
         AudioNormalizationOptions options,
         LoudnormMeasurement measurement)
     {
-        return
-        string.Create(CultureInfo.InvariantCulture,
+        var loudnorm = string.Create(CultureInfo.InvariantCulture,
             $"loudnorm=I={options.IntegratedLoudnessLufs}:LRA={options.LoudnessRange}:TP={options.TruePeakDb}" +
             $":measured_I={measurement.InputIntegratedLoudness}" +
             $":measured_LRA={measurement.InputLoudnessRange}" +
             $":measured_TP={measurement.InputTruePeak}" +
             $":measured_thresh={measurement.InputThreshold}" +
             $":offset={measurement.TargetOffset}:linear=true:print_format=summary");
+
+        var limiter = BuildLimiterFilter(options.NormalizationMode);
+        return string.Concat(loudnorm, limiter);
+    }
+
+    private static string BuildLimiterFilter(AudioNormalizationMode mode)
+    {
+        return mode switch
+        {
+            AudioNormalizationMode.LightReNormalize => ",alimiter=limit=0.98:level=false:attack=2:release=80",
+            _ => ",alimiter=limit=0.95:level=false:attack=5:release=50",
+        };
     }
 
     private async Task<int?> ProbeInputSampleRateAsync(string mediaPath, CancellationToken ct)
@@ -197,6 +214,57 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
 
         return int.TryParse(stdout, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
             ? parsed
+            : null;
+    }
+
+    private async Task<TimeSpan?> ProbeDurationAsync(string mediaPath, CancellationToken ct)
+    {
+        var ffprobePath = ResolveFfprobePath();
+        if (ffprobePath is null)
+        {
+            _logger.LogWarning("ffprobe が見つからないため再生時間を検証できません: {Path}", mediaPath);
+            return null;
+        }
+
+        var psi = new ProcessStartInfo(ffprobePath)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var arg in new[]
+                 {
+                     "-v", "error",
+                     "-show_entries", "format=duration",
+                     "-of", "default=nokey=1:noprint_wrappers=1",
+                     mediaPath,
+                 })
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("FFprobe の起動に失敗しました。");
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = process.StandardError.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct).ConfigureAwait(false);
+        var stdout = (await stdoutTask.ConfigureAwait(false)).Trim();
+        var stderr = await stderrTask.ConfigureAwait(false);
+        if (process.ExitCode != 0)
+        {
+            _logger.LogWarning(
+                "ffprobe duration 取得失敗: path={Path}, error={Error}",
+                mediaPath,
+                stderr.Trim());
+            return null;
+        }
+
+        return double.TryParse(stdout, NumberStyles.Any, CultureInfo.InvariantCulture, out var seconds) &&
+               seconds > 0
+            ? TimeSpan.FromSeconds(seconds)
             : null;
     }
 
@@ -340,6 +408,14 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
             .LastOrDefault(value => value.Contains("Error", StringComparison.OrdinalIgnoreCase) ||
                                     value.Contains("Invalid", StringComparison.OrdinalIgnoreCase));
         return line is null ? string.Empty : $" ({line})";
+    }
+
+    private void LogFfmpegWarnings(string operation, string standardError)
+    {
+        if (MediaOutputIntegrity.SummarizeWarnings(standardError) is { } warnings)
+        {
+            _logger.LogWarning("FFmpeg {Operation} warning: {Warnings}", operation, warnings);
+        }
     }
 
     private sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);

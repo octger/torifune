@@ -12,6 +12,8 @@ using Torifune.Core.Services.Preview;
 using Torifune.Core.Services.Queue;
 using Torifune.Core.Services.Settings;
 using Torifune.Core.Services.Tools;
+using Torifune.Core.Services.Transfer;
+using Torifune.Core.Services.VideoManagement;
 using Torifune.Core.Services.Ytdlp;
 using Torifune.Desktop.Diagnostics;
 using Torifune.ViewModels;
@@ -99,7 +101,7 @@ public partial class App : Application
         services.AddSingleton(_ =>
         {
             var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-            var version = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+            var version = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.1.0";
             client.DefaultRequestHeaders.UserAgent.ParseAdd($"Torifune/{version}");
             return client;
         });
@@ -110,6 +112,11 @@ public partial class App : Application
         services.AddSingleton<IToolManager, ToolManager>();
         services.AddSingleton<IAudioNormalizationService, AudioNormalizationService>();
         services.AddSingleton<IMediaPostProcessingService, MediaPostProcessingService>();
+        services.AddSingleton<VideoClipService>();
+        services.AddSingleton<IVideoManagementService, VideoManagementService>();
+        services.AddSingleton<TransferTranscoder>();
+        services.AddSingleton<TransferSettingsStore>();
+        services.AddSingleton<RandomTransferService>();
         services.AddSingleton(new YtdlpRecoveryOptions());
         services.AddSingleton<IYtdlpProcessService, YtdlpService>();
         services.AddSingleton<IYtdlpService, ResilientYtdlpService>();
@@ -119,6 +126,7 @@ public partial class App : Application
 
         // ViewModels
         services.AddTransient<MainViewModel>();
+        services.AddTransient<RandomTransferViewModel>();
 
         return services.BuildServiceProvider();
     }

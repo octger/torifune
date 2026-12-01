@@ -65,6 +65,10 @@ project.lock.json
 project.fragment.lock.json
 artifacts/
 
+# Release archives from scripts/publish.ps1 when written outside artifacts/
+Torifune-*.zip
+Torifune-*.zip.sha256
+
 # Tye
 .tye/
 
