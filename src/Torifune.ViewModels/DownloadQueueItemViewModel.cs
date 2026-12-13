@@ -196,7 +196,8 @@ public sealed partial class DownloadQueueItemViewModel : ViewModelBase
         DownloadQueueStatus.Running or DownloadQueueStatus.PostProcessing or
         DownloadQueueStatus.Normalizing or DownloadQueueStatus.Upscaling or DownloadQueueStatus.Paused;
     public bool CanPause => _item.Status is
-        DownloadQueueStatus.Running or DownloadQueueStatus.PostProcessing or DownloadQueueStatus.Normalizing;
+        DownloadQueueStatus.Running or DownloadQueueStatus.PostProcessing or DownloadQueueStatus.Normalizing &&
+        !_item.IsManualPostProcessing;
     public bool CanResume => _item.Status == DownloadQueueStatus.Paused;
     public bool CanCancel => _item.Status is
         DownloadQueueStatus.Queued or DownloadQueueStatus.Running or
@@ -206,6 +207,8 @@ public sealed partial class DownloadQueueItemViewModel : ViewModelBase
         _item.Status == DownloadQueueStatus.Completed &&
         !string.IsNullOrWhiteSpace(_item.OutputPath) &&
         File.Exists(_item.OutputPath);
+
+    public bool CanEditClip => !_item.Options.AudioOnly && CanOpenOutputFile;
 
     public bool CanOpenOutputFolder =>
         _item.Status == DownloadQueueStatus.Completed &&
@@ -243,6 +246,7 @@ public sealed partial class DownloadQueueItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanCancel));
         OnPropertyChanged(nameof(CanRetry));
         OnPropertyChanged(nameof(CanOpenOutputFile));
+        OnPropertyChanged(nameof(CanEditClip));
         OnPropertyChanged(nameof(CanOpenOutputFolder));
         OnPropertyChanged(nameof(CanUpscaleToFhd));
     }

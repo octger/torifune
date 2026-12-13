@@ -1,0 +1,67 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Torifune.ViewModels"
+             xmlns:vlc="clr-namespace:LibVLCSharp.Avalonia;assembly=LibVLCSharp.Avalonia"
+             x:Class="Torifune.Desktop.ClipEditorView" x:DataType="vm:ClipEditorViewModel">
+  <Grid ColumnDefinitions="2*,12,3*">
+    <Grid>
+      <TextBlock x:Name="ListEmptyState" Classes="muted" Margin="0,24" HorizontalAlignment="Center" TextWrapping="Wrap"
+                 Text="動画がありません。上の「フォルダ選択」で動画フォルダを選んでください（「動画管理」タブと共通）。" />
+      <TextBlock x:Name="SearchEmptyState" Classes="muted" Margin="0,24" HorizontalAlignment="Center" TextWrapping="Wrap"
+                 Text="検索に一致する動画はありません。" />
+      <ListBox x:Name="VideoList" SelectionMode="Single" SelectionChanged="VideoList_SelectionChanged"
+               IsEnabled="{Binding !ExportCommand.IsRunning, FallbackValue=True}"
+               ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+        <ListBox.Styles>
+          <Style Selector="ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+          </Style>
+        </ListBox.Styles>
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:ManagedVideoItemViewModel">
+            <Grid ColumnDefinitions="*,8,Auto" ToolTip.Tip="{Binding FilePath}">
+              <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="2" Text="{Binding FileSizeText}" Classes="muted" />
+            </Grid>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+    </Grid>
+    <Grid Grid.Column="2" x:Name="EditorArea">
+      <TextBlock x:Name="EmptyState" Classes="muted" Margin="0,24" HorizontalAlignment="Center" TextWrapping="Wrap"
+                 Text="左の一覧から動画を選ぶと、ここでプレビューしながら開始・終了時刻を指定できます。" />
+      <StackPanel x:Name="EditorPanel" Spacing="6">
+        <TextBlock Text="{Binding FileName}" ToolTip.Tip="{Binding SourcePath}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <Border Background="Black" Height="200">
+          <vlc:VideoView x:Name="Video" />
+        </Border>
+        <StackPanel x:Name="PlaybackControls" IsEnabled="False" Spacing="2">
+          <Slider x:Name="SeekBar" Minimum="0" Maximum="1" ValueChanged="Seek_ValueChanged" />
+          <Grid ColumnDefinitions="Auto,12,*">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button x:Name="PlayPause" Content="再生" Click="PlayPause_Click" />
+              <Button x:Name="MarkStart" Content="現在→開始" Click="MarkStart_Click" IsEnabled="{Binding !ExportCommand.IsRunning}" />
+              <Button x:Name="MarkEnd" Content="現在→終了" Click="MarkEnd_Click" IsEnabled="{Binding !ExportCommand.IsRunning}" />
+            </StackPanel>
+            <TextBlock Grid.Column="2" x:Name="PreviewStatus" Text="プレビューを準備しています…" TextWrapping="Wrap" VerticalAlignment="Center" />
+          </Grid>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="8" IsEnabled="{Binding !ExportCommand.IsRunning}">
+          <TextBlock Text="残す区間" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock Text="開始" VerticalAlignment="Center" />
+          <TextBox Width="100" Text="{Binding StartTimeText}" PlaceholderText="00:00:00" />
+          <TextBlock Text="終了" VerticalAlignment="Center" />
+          <TextBox Width="100" Text="{Binding EndTimeText}" PlaceholderText="動画の末尾" />
+        </StackPanel>
+        <Grid ColumnDefinitions="Auto,8,Auto,12,*">
+          <Button x:Name="SaveClip" Content="指定区間を再変換して保存" Command="{Binding ExportCommand}" />
+          <Button Grid.Column="2" Content="中止" Command="{Binding ExportCancelCommand}" IsVisible="{Binding ExportCommand.IsRunning}" />
+          <ProgressBar Grid.Column="4" Maximum="100" Value="{Binding Percent}" IsVisible="{Binding ExportCommand.IsRunning}" VerticalAlignment="Center" />
+        </Grid>
+        <TextBlock Classes="muted" FontSize="11" TextWrapping="Wrap"
+                   Text="HH:MM:SS（数字だけの入力も可）。片方だけでも指定できます。元動画は残し、同じフォルダにMP4で保存します。" />
+        <SelectableTextBlock Text="{Binding Message}" TextWrapping="Wrap" MaxHeight="60" />
+      </StackPanel>
+    </Grid>
+  </Grid>
+</UserControl>

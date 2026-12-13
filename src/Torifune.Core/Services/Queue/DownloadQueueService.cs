@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Torifune.Core.Models;
 using Torifune.Core.Platform;
+using Torifune.Core.Services.Normalization;
 using Torifune.Core.Services.PostProcessing;
 using Torifune.Core.Services.Ytdlp;
 
@@ -13,6 +14,16 @@ namespace Torifune.Core.Services.Queue;
 public sealed class DownloadQueueService : IDownloadQueueService
 {
     private const string QueueFileName = "queue.json";
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv",
+        ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".vob", ".3gp", ".ogv",
+    };
+    private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".m4a", ".mp3", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma",
+        ".aif", ".aiff", ".alac",
+    };
 
     private readonly object _sync = new();
     private readonly IYtdlpService _ytdlp;
@@ -147,6 +158,87 @@ public sealed class DownloadQueueService : IDownloadQueueService
         await SaveAsync(ct).ConfigureAwait(false);
         StartQueuedItems();
         return item.Id;
+    }
+
+    public async Task<int> ImportCompletedFilesAsync(
+        string directory,
+        DownloadOptions options,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        if (!Directory.Exists(directory))
+        {
+            throw new DirectoryNotFoundException($"保存先フォルダが見つかりません: {directory}");
+        }
+
+        var fullDirectory = Path.GetFullPath(directory);
+        var candidates = Directory
+            .EnumerateFiles(fullDirectory, "*", SearchOption.TopDirectoryOnly)
+            .Select(Path.GetFullPath)
+            .Where(IsImportableMediaFile)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        ct.ThrowIfCancellationRequested();
+
+        var pathComparer = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var imported = new List<DownloadQueueItem>();
+        lock (_sync)
+        {
+            var registeredPaths = _items
+                .Select(item => item.OutputPath)
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(path => Path.GetFullPath(path!))
+                .ToHashSet(pathComparer);
+
+            foreach (var path in candidates)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!registeredPaths.Add(path))
+                {
+                    continue;
+                }
+
+                var isAudioOnly = AudioExtensions.Contains(Path.GetExtension(path));
+                var completedAt = new DateTimeOffset(File.GetLastWriteTimeUtc(path));
+                var item = new DownloadQueueItem
+                {
+                    Id = Guid.NewGuid(),
+                    Title = Path.GetFileNameWithoutExtension(path),
+                    Options = options with
+                    {
+                        Url = new Uri(path).AbsoluteUri,
+                        OutputDirectory = fullDirectory,
+                        AudioOnly = isAudioOnly,
+                        UpscaleToFhd = !isAudioOnly,
+                        ExcludeExtraMediaStreams = !isAudioOnly && options.ExcludeExtraMediaStreams,
+                    },
+                    Status = DownloadQueueStatus.Completed,
+                    ProgressPercent = 100,
+                    OutputPath = path,
+                    StatusMessage = "保存先から取り込みました。",
+                    CreatedAt = completedAt,
+                    CompletedAt = completedAt,
+                };
+                _items.Add(item);
+                imported.Add(item);
+            }
+        }
+
+        if (imported.Count == 0)
+        {
+            return 0;
+        }
+
+        _logger.LogInformation(
+            "Completed media imported: directory={Directory}, count={Count}",
+            fullDirectory,
+            imported.Count);
+        PublishItems();
+        await SaveAsync(ct).ConfigureAwait(false);
+        return imported.Count;
     }
 
     public async Task PauseAsync(Guid id, CancellationToken ct = default)
@@ -320,35 +412,116 @@ public sealed class DownloadQueueService : IDownloadQueueService
 
     public Task UpscaleCompletedToFhdAsync(Guid id, CancellationToken ct = default)
     {
-        CancellationTokenSource? operationCts = null;
-        string? outputPath = null;
+        _ = StartCompletedPostProcessing(
+            id,
+            normalizeAudio: false,
+            requireUpscale: true,
+            ct);
+        return Task.CompletedTask;
+    }
+
+    public async Task<int> ReprocessCompletedVideosAsync(
+        bool excludeExtraMediaStreams = false,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        Guid[] targetIds;
+        lock (_sync)
+        {
+            targetIds = [.. _items
+                .Where(item => item.Status == DownloadQueueStatus.Completed &&
+                               !item.Options.AudioOnly &&
+                               !string.IsNullOrWhiteSpace(item.OutputPath) &&
+                               File.Exists(item.OutputPath))
+                .Select(item => item.Id)];
+        }
+
+        var processedCount = 0;
+        foreach (var id in targetIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            var task = StartCompletedPostProcessing(
+                id,
+                normalizeAudio: true,
+                requireUpscale: false,
+                ct,
+                excludeExtraMediaStreams);
+            if (task is null)
+            {
+                continue;
+            }
+
+            processedCount++;
+            await task.ConfigureAwait(false);
+        }
+
+        return processedCount;
+    }
+
+    private Task? StartCompletedPostProcessing(
+        Guid id,
+        bool normalizeAudio,
+        bool requireUpscale,
+        CancellationToken ct,
+        bool excludeExtraMediaStreams = false)
+    {
+        CancellationTokenSource operationCts;
+        string outputPath;
+        MediaPostProcessingOptions processingOptions;
+        bool willUpscale;
         lock (_sync)
         {
             var index = FindIndex(id);
             if (index < 0)
             {
-                return Task.CompletedTask;
+                return null;
             }
 
             var item = _items[index];
             if (item.Status != DownloadQueueStatus.Completed ||
                 string.IsNullOrWhiteSpace(item.OutputPath) ||
                 !File.Exists(item.OutputPath) ||
-                (item.VideoWidth is { } width &&
-                 item.VideoHeight is { } height &&
-                 !MediaPostProcessingService.ShouldUpscaleToFhd(width, height)))
+                (normalizeAudio && item.Options.AudioOnly))
             {
-                return Task.CompletedTask;
+                return null;
+            }
+
+            willUpscale = item.VideoWidth is not { } width ||
+                          item.VideoHeight is not { } height ||
+                          MediaPostProcessingService.ShouldUpscaleToFhd(width, height);
+            if (requireUpscale && !willUpscale)
+            {
+                return null;
             }
 
             operationCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             outputPath = item.OutputPath;
+            processingOptions = normalizeAudio
+                ? new MediaPostProcessingOptions(
+                    NormalizeAudio: true,
+                    UpscaleToFhd: true,
+                    item.Options.TargetLoudnessLufs,
+                    item.Options.TargetLoudnessRange,
+                    item.Options.TargetTruePeakDb,
+                    NormalizationMode: AudioNormalizationMode.LightReNormalize,
+                    ExcludeExtraMediaStreams: excludeExtraMediaStreams || item.Options.ExcludeExtraMediaStreams)
+                : new MediaPostProcessingOptions(
+                    NormalizeAudio: false,
+                    UpscaleToFhd: true,
+                    TargetLoudnessLufs: -14,
+                    TargetLoudnessRange: 9,
+                    TargetTruePeakDb: -1,
+                    NormalizationMode: AudioNormalizationMode.Standard,
+                    ExcludeExtraMediaStreams: excludeExtraMediaStreams || item.Options.ExcludeExtraMediaStreams);
             _items[index] = item with
             {
-                Status = DownloadQueueStatus.Upscaling,
+                Status = willUpscale ? DownloadQueueStatus.Upscaling : DownloadQueueStatus.Normalizing,
                 ProgressPercent = 0,
                 ErrorMessage = null,
-                StatusMessage = "FHD変換を開始しています...",
+                StatusMessage = normalizeAudio
+                    ? "FHD判定と音声正規化を開始しています..."
+                    : "FHD変換を開始しています...",
                 IsManualPostProcessing = true,
                 CompletedAt = null,
             };
@@ -357,17 +530,24 @@ public sealed class DownloadQueueService : IDownloadQueueService
 
         PublishItems();
         _ = SaveSafelyAsync();
-        var task = RunCompletedUpscaleAsync(id, outputPath!, operationCts!);
+        var task = RunCompletedPostProcessingAsync(
+            id,
+            outputPath,
+            processingOptions,
+            normalizeAudio,
+            operationCts);
         lock (_sync)
         {
             _runningTasks[id] = task;
         }
-        return Task.CompletedTask;
+        return task;
     }
 
-    private async Task RunCompletedUpscaleAsync(
+    private async Task RunCompletedPostProcessingAsync(
         Guid id,
         string outputPath,
+        MediaPostProcessingOptions options,
+        bool normalizeAudio,
         CancellationTokenSource cts)
     {
         await Task.Yield();
@@ -376,7 +556,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
         {
             var progress = new InlineProgress<MediaPostProcessingProgress>(value =>
                 UpdateProgress(id, new DownloadProgress(
-                    DownloadState.Upscaling,
+                    value.IsUpscaling ? DownloadState.Upscaling : DownloadState.Normalizing,
                     null,
                     null,
                     null,
@@ -385,12 +565,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
                     value.Message)));
             var result = await _postProcessing.ProcessAsync(
                     outputPath,
-                    new MediaPostProcessingOptions(
-                        NormalizeAudio: false,
-                        UpscaleToFhd: true,
-                        TargetLoudnessLufs: -14,
-                        TargetLoudnessRange: 9,
-                        TargetTruePeakDb: -1),
+                    options,
                     progress,
                     cts.Token)
                 .ConfigureAwait(false);
@@ -413,9 +588,13 @@ public sealed class DownloadQueueService : IDownloadQueueService
                         AudioSampleRate = result.AudioSampleRate,
                         TotalBitrate = null,
                         ErrorMessage = null,
-                        StatusMessage = result.WasUpscaled
-                            ? "FHD変換が完了しました。"
-                            : "映像はFHD変換の対象外でした。",
+                        StatusMessage = (result.WasUpscaled, result.WasNormalized) switch
+                        {
+                            (true, true) => "FHD変換と音声正規化が完了しました。",
+                            (true, false) => "FHD変換が完了しました。",
+                            (false, true) => "音声正規化が完了しました。",
+                            _ => "後処理の対象外でした。",
+                        },
                         IsManualPostProcessing = false,
                         CompletedAt = DateTimeOffset.UtcNow,
                     };
@@ -427,12 +606,14 @@ public sealed class DownloadQueueService : IDownloadQueueService
             lock (_sync)
             {
                 var index = FindIndex(id);
-                if (index >= 0 && _items[index].Status is DownloadQueueStatus.Upscaling or DownloadQueueStatus.Canceled)
+                if (index >= 0 && _items[index].Status is DownloadQueueStatus.Normalizing or DownloadQueueStatus.Upscaling or DownloadQueueStatus.Paused or DownloadQueueStatus.Canceled)
                 {
                     _items[index] = _items[index] with
                     {
                         Status = DownloadQueueStatus.Completed,
-                        ErrorMessage = "FHD変換をキャンセルしました。元ファイルは保持されています。",
+                        ErrorMessage = normalizeAudio
+                            ? "再処理をキャンセルしました。元ファイルは保持されています。"
+                            : "FHD変換をキャンセルしました。元ファイルは保持されています。",
                         StatusMessage = null,
                         IsManualPostProcessing = false,
                         CompletedAt = DateTimeOffset.UtcNow,
@@ -442,7 +623,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "完了済み項目のFHD変換に失敗: {Id}", id);
+            _logger.LogError(ex, "完了済み項目の後処理に失敗: {Id}", id);
             lock (_sync)
             {
                 var index = FindIndex(id);
@@ -451,7 +632,9 @@ public sealed class DownloadQueueService : IDownloadQueueService
                     _items[index] = _items[index] with
                     {
                         Status = DownloadQueueStatus.Completed,
-                        ErrorMessage = $"FHD変換に失敗しました: {ex.Message}",
+                        ErrorMessage = normalizeAudio
+                            ? $"再処理に失敗しました: {ex.Message}"
+                            : $"FHD変換に失敗しました: {ex.Message}",
                         StatusMessage = null,
                         IsManualPostProcessing = false,
                         CompletedAt = DateTimeOffset.UtcNow,
@@ -710,16 +893,28 @@ public sealed class DownloadQueueService : IDownloadQueueService
 
     private int FindIndex(Guid id) => _items.FindIndex(item => item.Id == id);
 
+    private static bool IsImportableMediaFile(string path)
+    {
+        if (MediaWorkFiles.IsWorkFile(path))
+        {
+            return false;
+        }
+
+        var extension = Path.GetExtension(path);
+        return VideoExtensions.Contains(extension) || AudioExtensions.Contains(extension);
+    }
+
     private static DownloadQueueItem RestoreLoadedItem(DownloadQueueItem item)
     {
-        if (item.Status == DownloadQueueStatus.Upscaling && item.IsManualPostProcessing)
+        if (item.IsManualPostProcessing &&
+            item.Status is DownloadQueueStatus.Normalizing or DownloadQueueStatus.Upscaling or DownloadQueueStatus.Paused or DownloadQueueStatus.Canceled)
         {
             return item with
             {
                 Status = DownloadQueueStatus.Completed,
                 SpeedBytesPerSec = null,
                 Eta = null,
-                ErrorMessage = "FHD変換はアプリ終了により中断されました。元ファイルは保持されています。",
+                ErrorMessage = "後処理はアプリ終了により中断されました。元ファイルは保持されています。",
                 StatusMessage = null,
                 IsManualPostProcessing = false,
                 CompletedAt = DateTimeOffset.UtcNow,

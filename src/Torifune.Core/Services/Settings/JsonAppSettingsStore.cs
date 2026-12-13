@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Torifune.Core.Models;
 using Torifune.Core.Platform;
+using Torifune.Core.Services.Normalization;
 
 namespace Torifune.Core.Services.Settings;
 
@@ -91,6 +92,9 @@ public sealed class JsonAppSettingsStore : IAppSettingsStore
         var previewQualityModeKey = string.IsNullOrWhiteSpace(settings.PreviewQualityModeKey)
             ? "balanced"
             : settings.PreviewQualityModeKey;
+        var normalizationMode = settings.DefaultNormalizationMode == AudioNormalizationMode.LightReNormalize
+            ? AudioNormalizationMode.LightReNormalize
+            : AudioNormalizationMode.Standard;
 
         return settings with
         {
@@ -102,6 +106,7 @@ public sealed class JsonAppSettingsStore : IAppSettingsStore
             DefaultTargetLoudnessRange = lra,
             DefaultPreviewVolumePercent = previewVolume,
             PreviewQualityModeKey = previewQualityModeKey,
+            DefaultNormalizationMode = normalizationMode,
         };
     }
 

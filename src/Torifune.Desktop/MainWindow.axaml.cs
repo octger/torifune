@@ -9,6 +9,8 @@ using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Platform.Storage;
 using LibVLCSharp.Shared;
+using Microsoft.Extensions.DependencyInjection;
+using Torifune.Core.Services.PostProcessing;
 using Torifune.Desktop.Diagnostics;
 using Torifune.ViewModels;
 
@@ -28,19 +30,31 @@ public partial class MainWindow : Window
     private DateTimeOffset _lastQueueIndicatorRefreshAt = DateTimeOffset.MinValue;
     private readonly DebugConsoleLogStore? _debugLogStore;
     private DebugConsoleWindow? _debugConsoleWindow;
+    private RandomTransferWindow? _randomTransferWindow;
+    private bool _closingPendingWork;
+    private readonly Size _designMinSize;
+    private Screens? _screens;
 
     public MainWindow()
     {
         InitializeComponent();
+        _designMinSize = new Size(MinWidth, MinHeight);
 
         LibVLCSharp.Shared.Core.Initialize();
         _libVlc = new LibVLC("--quiet");
         _mediaPlayer = new MediaPlayer(_libVlc);
         _mediaPlayer.Volume = 0;
+        ClipEditor.Vlc = _libVlc;
 
         if (Application.Current is App app)
         {
             _debugLogStore = app.Services.GetService(typeof(DebugConsoleLogStore)) as DebugConsoleLogStore;
+            ClipEditor.EditorFactory = path =>
+            {
+                var editor = new ClipEditorViewModel(app.Services.GetRequiredService<VideoClipService>(), path);
+                editor.Exported += (_, clip) => (DataContext as MainViewModel)?.AddClipToManagedVideos(path, clip);
+                return editor;
+            };
         }
 
         PreviewVideoView.AttachedToVisualTree += (_, _) =>
@@ -69,20 +83,56 @@ public partial class MainWindow : Window
         _positionTimer.Start();
 
         DataContextChanged += OnDataContextChanged;
+        Closing += async (_, e) =>
+        {
+            if (_randomTransferWindow is null && !ClipEditor.IsExporting)
+            {
+                return;
+            }
+            e.Cancel = true;
+            if (_closingPendingWork)
+            {
+                return;
+            }
+            _closingPendingWork = true;
+            await ClipEditor.CancelExportAsync();
+            if (_randomTransferWindow is { } transferWindow)
+            {
+                await transferWindow.StopAndCloseAsync();
+                _randomTransferWindow = null;
+            }
+            Close();
+        };
 
         // ウィンドウ表示後にツールのセットアップを開始する
         Opened += (_, _) =>
         {
             ApplyDisplayBounds();
+            _screens = Screens;
+            _screens.Changed += OnScreensChanged;
 
             if (DataContext is MainViewModel vm)
             {
                 vm.InitializeCommand.Execute(null);
             }
         };
+        ScalingChanged += (_, _) => ApplyDisplayBounds();
+        Resized += (_, e) =>
+        {
+            // Leave manual resizing alone; only correct growth caused by tab or content changes.
+            if (e.Reason != WindowResizeReason.User)
+            {
+                KeepBottomInWorkingArea();
+            }
+        };
 
         Closed += (_, _) =>
         {
+            if (_screens is not null)
+            {
+                _screens.Changed -= OnScreensChanged;
+                _screens = null;
+            }
             if (_debugConsoleWindow is { } debugWindow)
             {
                 debugWindow.Close();
@@ -90,6 +140,7 @@ public partial class MainWindow : Window
             }
 
             _positionTimer.Stop();
+            ClipEditor.ReleasePlayer();
             _mediaPlayer.Dispose();
             _libVlc.Dispose();
         };
@@ -105,17 +156,26 @@ public partial class MainWindow : Window
 
         if (DataContext is not MainViewModel vm)
         {
+            ClipEditor.VideoSearch = null;
             return;
         }
 
         _currentVm = vm;
         _currentVm.PropertyChanged += OnViewModelPropertyChanged;
+        ClipEditor.VideoSearch = vm.ClipVideoSearch;
+        ClipEditor.IsVisible = !vm.IsProcessingManagedVideos;
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (sender is not MainViewModel vm)
         {
+            return;
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.IsProcessingManagedVideos))
+        {
+            ClipEditor.IsVisible = !vm.IsProcessingManagedVideos;
             return;
         }
 
@@ -282,6 +342,8 @@ public partial class MainWindow : Window
         vm.PreviewHistogramBeforeDisplayWidth = Math.Max(120, e.NewSize.Width);
     }
 
+    private void OnScreensChanged(object? sender, EventArgs e) => ApplyDisplayBounds();
+
     private void ApplyDisplayBounds()
     {
         var screen = Screens.ScreenFromVisual(this);
@@ -290,14 +352,37 @@ public partial class MainWindow : Window
             return;
         }
 
-        var workingArea = screen.WorkingArea;
-        MaxWidth = Math.Max(MinWidth, workingArea.Width - 24);
-        MaxHeight = Math.Max(MinHeight, workingArea.Height - 24);
+        var limits = WindowPlacement.FitClientSize(_designMinSize, screen.WorkingArea, screen.Scaling, GetFrameExtent());
+        MinWidth = limits.MinWidth;
+        MinHeight = limits.MinHeight;
+        MaxWidth = limits.MaxWidth;
+        MaxHeight = limits.MaxHeight;
 
         Width = Math.Min(Width, MaxWidth);
         Height = Math.Min(Height, MaxHeight);
 
-        ApplyQueueListBounds(workingArea.Height);
+        ApplyQueueListBounds(screen.WorkingArea.Height / screen.Scaling);
+        KeepBottomInWorkingArea();
+    }
+
+    private Size GetFrameExtent() => FrameSize is { } frame
+        ? new Size(Math.Max(0, frame.Width - ClientSize.Width), Math.Max(0, frame.Height - ClientSize.Height))
+        : default;
+
+    private void KeepBottomInWorkingArea()
+    {
+        if (WindowState != WindowState.Normal || FrameSize is not { } frame ||
+            Screens.ScreenFromVisual(this) is not { } screen)
+        {
+            return;
+        }
+
+        var bounds = new PixelRect(Position, PixelSize.FromSize(frame, DesktopScaling));
+        var position = WindowPlacement.KeepBottomInside(bounds, screen.WorkingArea);
+        if (position != Position)
+        {
+            Position = position;
+        }
     }
 
     private void ApplyQueueListBounds(double workingAreaHeight)
@@ -305,6 +390,7 @@ public partial class MainWindow : Window
         var listMaxHeight = Math.Clamp(workingAreaHeight * 0.42, 220, 520);
         ActiveQueueList.MaxHeight = listMaxHeight;
         CompletedQueueList.MaxHeight = listMaxHeight;
+        ManagedVideoList.MaxHeight = listMaxHeight;
     }
 
     private async void BrowseOutputDirectory_Click(object? sender, RoutedEventArgs e)
@@ -335,12 +421,103 @@ public partial class MainWindow : Window
         await vm.SetOutputDirectoryCommand.ExecuteAsync(selected.Path.LocalPath);
     }
 
+    private async void BrowseVideoManagementDirectory_Click(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm)
+        {
+            return;
+        }
+
+        var start = string.IsNullOrWhiteSpace(vm.VideoManagementDirectory)
+            ? vm.DefaultOutputDirectory
+            : vm.VideoManagementDirectory;
+        var suggested = string.IsNullOrWhiteSpace(start)
+            ? null
+            : await StorageProvider.TryGetFolderFromPathAsync(start);
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "動画管理フォルダを選択",
+            SuggestedStartLocation = suggested,
+            AllowMultiple = false,
+        });
+
+        var selected = folders.FirstOrDefault();
+        if (selected is not null)
+        {
+            await vm.LoadVideoManagementDirectoryCommand.ExecuteAsync(selected.Path.LocalPath);
+        }
+    }
+
+    private async void BrowseVideoManagementOutputDirectory_Click(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm)
+        {
+            return;
+        }
+
+        var start = string.IsNullOrWhiteSpace(vm.VideoManagementOutputDirectory)
+            ? vm.VideoManagementDirectory
+            : vm.VideoManagementOutputDirectory;
+        var suggested = string.IsNullOrWhiteSpace(start)
+            ? null
+            : await StorageProvider.TryGetFolderFromPathAsync(start);
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "変換後ファイルの出力先を選択",
+            SuggestedStartLocation = suggested,
+            AllowMultiple = false,
+        });
+
+        var selected = folders.FirstOrDefault();
+        if (selected is not null)
+        {
+            vm.SetVideoManagementOutputDirectoryCommand.Execute(selected.Path.LocalPath);
+        }
+    }
+
     private async void OutputDirectoryTextBox_LostFocus(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm)
         {
             await vm.SetOutputDirectoryCommand.ExecuteAsync(vm.DefaultOutputDirectory);
         }
+    }
+
+    private void EditCompletedClip_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: DownloadQueueItemViewModel item } && item.Snapshot.OutputPath is { } path)
+        {
+            QueueTabs.SelectedItem = ClipEditorTab;
+            ClipEditor.Open(path);
+        }
+    }
+
+    private void QueueTabs_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        // SelectionChanged also bubbles from the queue lists inside the tabs.
+        if (ReferenceEquals(e.Source, QueueTabs) && ReferenceEquals(QueueTabs.SelectedItem, ClipEditorTab) &&
+            _mediaPlayer.IsPlaying)
+        {
+            _mediaPlayer.SetPause(true);
+        }
+    }
+
+    private void OpenRandomTransfer_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_randomTransferWindow is null && Application.Current is App app)
+        {
+            var source = (DataContext as MainViewModel)?.DefaultOutputDirectory ?? "";
+            ShowRandomTransferWindow(new RandomTransferWindow(
+                app.Services.GetRequiredService<RandomTransferViewModel>(), source));
+        }
+        _randomTransferWindow?.Activate();
+    }
+
+    internal void ShowRandomTransferWindow(RandomTransferWindow window)
+    {
+        _randomTransferWindow = window;
+        window.Closed += (_, _) => _randomTransferWindow = null;
+        window.Show(this);
     }
 
     private void OpenDebugConsole_Click(object? sender, RoutedEventArgs e)

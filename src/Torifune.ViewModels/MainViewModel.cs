@@ -5,10 +5,12 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using Torifune.Core.Models;
+using Torifune.Core.Services.Normalization;
 using Torifune.Core.Services.Preview;
 using Torifune.Core.Services.Queue;
 using Torifune.Core.Services.Settings;
 using Torifune.Core.Services.Tools;
+using Torifune.Core.Services.VideoManagement;
 using Torifune.Core.Services.Ytdlp;
 
 namespace Torifune.ViewModels;
@@ -32,6 +34,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly IPreviewSourceService _previewSourceService;
     private readonly IPreviewAnalysisService _previewAnalysisService;
     private readonly IDownloadQueueService _queue;
+    private readonly IVideoManagementService _videoManagement;
     private readonly IAppSettingsStore _settingsStore;
     private readonly ILogger<MainViewModel> _logger;
     private readonly SynchronizationContext? _uiContext;
@@ -85,6 +88,7 @@ public partial class MainViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
     [NotifyCanExecuteChangedFor(nameof(GenerateSnapshotCommand))]
     [NotifyCanExecuteChangedFor(nameof(RefreshPreviewNormalizationCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ImportFilesFromOutputDirectoryCommand))]
     private bool _isReady;
 
     [ObservableProperty]
@@ -141,6 +145,12 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _upscaleToFhdForCurrent;
+
+    [ObservableProperty]
+    private bool _defaultExcludeExtraMediaStreams;
+
+    [ObservableProperty]
+    private bool _excludeExtraMediaStreamsForCurrent;
 
     [ObservableProperty]
     private string _startTimeText = "00:00:00";
@@ -316,7 +326,15 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
+    private AudioNormalizationMode _defaultNormalizationMode = AudioNormalizationMode.Standard;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
     private NormalizationPresetOption? _selectedNormalizationPreset;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
+    private NormalizationModeOption? _selectedNormalizationMode;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
@@ -368,8 +386,66 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private bool _hasActiveQueueItems;
 
+    /// <summary>ダウンロードや後処理が実行中の項目があるか。実行中は保存先に作業途中のファイルがある。</summary>
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ImportFilesFromOutputDirectoryCommand))]
+    private bool _hasRunningQueueItems;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ReprocessCompletedVideosCommand))]
     private bool _hasCompletedQueueItems;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ReprocessCompletedVideosCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ImportFilesFromOutputDirectoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    private bool _isReprocessingCompletedVideos;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ImportFilesFromOutputDirectoryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ReprocessCompletedVideosCommand))]
+    private bool _isImportingCompletedFiles;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    private string _videoManagementDirectory = "";
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    private string _videoManagementOutputDirectory = "";
+
+    [ObservableProperty]
+    private string _videoManagementMessage = "フォルダを選択してください。";
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    private bool _hasManagedVideos;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    private bool _normalizeManagedVideos = true;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    private bool _upscaleManagedVideosToFhd = true;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    private bool _excludeExtraMediaStreamsForManagedVideos;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ReprocessCompletedVideosCommand))]
+    private bool _excludeExtraMediaStreamsForCompletedReprocess;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ReprocessCompletedVideosCommand))]
+    private bool _isProcessingManagedVideos;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProcessManagedVideosCommand))]
+    [NotifyPropertyChangedFor(nameof(IsManagedVideoSeparateOutput))]
+    private VideoManagementOutputModeOption? _selectedVideoManagementOutputMode;
 
     [ObservableProperty]
     private DownloadQueueItemViewModel? _selectedQueueItem;
@@ -422,6 +498,14 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<DownloadQueueItemViewModel> QueueItems { get; } = [];
     public ObservableCollection<DownloadQueueItemViewModel> ActiveQueueItems { get; } = [];
     public ObservableCollection<DownloadQueueItemViewModel> CompletedQueueItems { get; } = [];
+    public ObservableCollection<ManagedVideoItemViewModel> ManagedVideos { get; } = [];
+    public VideoListSearchViewModel ManagedVideoSearch { get; }
+    public VideoListSearchViewModel ClipVideoSearch { get; }
+    public ObservableCollection<VideoManagementOutputModeOption> VideoManagementOutputModes { get; } =
+    [
+        new(VideoManagementOutputMode.SeparateDirectory, "別フォルダに出力（原本保持）"),
+        new(VideoManagementOutputMode.OverwriteSource, "元ファイルを上書き（元に戻せません）"),
+    ];
     public ObservableCollection<FormatChoiceOption> PlaylistDetailVideoFormats { get; } = [];
     public ObservableCollection<FormatChoiceOption> PlaylistDetailAudioFormats { get; } = [];
     public ObservableCollection<NormalizationPresetOption> NormalizationPresets { get; } =
@@ -429,6 +513,11 @@ public partial class MainViewModel : ViewModelBase
         new("streaming", "配信向け (-16 LUFS / -1.5 dBTP / LRA 11)", -16.0, -1.5, 11.0),
         new("music", "音楽向け (-14 LUFS / -1.0 dBTP / LRA 9)", -14.0, -1.0, 9.0),
         new("custom", "カスタム", null, null, null),
+    ];
+    public ObservableCollection<NormalizationModeOption> NormalizationModes { get; } =
+    [
+        new(AudioNormalizationMode.Standard, "標準 (loudnorm + ピーク制限)"),
+        new(AudioNormalizationMode.LightReNormalize, "再ノーマライズ軽量 (音質劣化抑制)"),
     ];
     public ObservableCollection<PreviewQualityOption> PreviewQualityOptions { get; } =
     [
@@ -458,6 +547,8 @@ public partial class MainViewModel : ViewModelBase
     public bool HasAppliedNormalizationRange => !string.IsNullOrWhiteSpace(PreviewHistogramAppliedRangeText);
     public bool IsPlaylistDetailOpen => EditingPlaylistEntry is not null;
     public bool HasSelectedQueueItem => SelectedQueueItem is not null;
+    public bool IsManagedVideoSeparateOutput =>
+        SelectedVideoManagementOutputMode?.Mode == VideoManagementOutputMode.SeparateDirectory;
     public bool IsContextBusy => IsSettingUp || IsAnalyzingUrl || IsAddingToQueue || IsAddingPlaylistToQueue || IsTransientBusy;
 
     public MainViewModel(
@@ -466,6 +557,7 @@ public partial class MainViewModel : ViewModelBase
         IPreviewSourceService previewSourceService,
         IPreviewAnalysisService previewAnalysisService,
         IDownloadQueueService queue,
+        IVideoManagementService videoManagement,
         IAppSettingsStore settingsStore,
         ILogger<MainViewModel> logger)
     {
@@ -474,15 +566,19 @@ public partial class MainViewModel : ViewModelBase
         _previewSourceService = previewSourceService;
         _previewAnalysisService = previewAnalysisService;
         _queue = queue;
+        _videoManagement = videoManagement;
         _settingsStore = settingsStore;
         _logger = logger;
         _uiContext = SynchronizationContext.Current;
+        ManagedVideoSearch = new(ManagedVideos);
+        ClipVideoSearch = new(ManagedVideos);
 
         _queue.ItemsChanged += OnQueueItemsChanged;
 
         SelectedFormatMode = FormatModes[0];
         DefaultFormatMode = FormatModes[0];
         SelectedNormalizationPreset = NormalizationPresets[0];
+        SelectedVideoManagementOutputMode = VideoManagementOutputModes[0];
     }
 
     partial void OnUrlInputChanged(string value)
@@ -644,6 +740,20 @@ public partial class MainViewModel : ViewModelBase
     partial void OnDefaultTargetLoudnessRangeChanged(double value) =>
         SyncNormalizationPresetFromValues();
 
+    partial void OnDefaultNormalizationModeChanged(AudioNormalizationMode value)
+    {
+        SelectedNormalizationMode = NormalizationModes.FirstOrDefault(option => option.Key == value)
+            ?? NormalizationModes[0];
+    }
+
+    partial void OnSelectedNormalizationModeChanged(NormalizationModeOption? value)
+    {
+        if (value is not null)
+        {
+            DefaultNormalizationMode = value.Key;
+        }
+    }
+
     partial void OnSelectedNormalizationPresetChanged(NormalizationPresetOption? value)
     {
         if (_isApplyingNormalizationPreset || value is null ||
@@ -738,6 +848,218 @@ public partial class MainViewModel : ViewModelBase
         SelectedPlaylistDetailVideoFormatOption is not null &&
         SelectedPlaylistDetailAudioFormatOption is not null;
 
+    private bool CanReprocessCompletedVideos() =>
+        HasCompletedQueueItems &&
+        !IsReprocessingCompletedVideos &&
+        !IsImportingCompletedFiles &&
+        !IsProcessingManagedVideos;
+
+    private bool CanImportFilesFromOutputDirectory() =>
+        IsReady && !IsImportingCompletedFiles && !IsReprocessingCompletedVideos && !HasRunningQueueItems;
+
+    private bool CanProcessManagedVideos() =>
+        HasManagedVideos &&
+        !IsProcessingManagedVideos &&
+        !IsReprocessingCompletedVideos &&
+        (NormalizeManagedVideos || UpscaleManagedVideosToFhd || ExcludeExtraMediaStreamsForManagedVideos) &&
+        SelectedVideoManagementOutputMode is not null &&
+        (!IsManagedVideoSeparateOutput ||
+         (!string.IsNullOrWhiteSpace(VideoManagementOutputDirectory) &&
+          Directory.Exists(VideoManagementOutputDirectory) &&
+          !PathsEqual(VideoManagementDirectory, VideoManagementOutputDirectory)));
+
+    [RelayCommand]
+    private async Task LoadVideoManagementDirectoryAsync(string? directory, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return;
+        }
+
+        var path = directory.Trim();
+        VideoManagementMessage = "動画ファイルを読み込んでいます...";
+        try
+        {
+            var files = await Task.Run(() => _videoManagement.ScanDirectory(path), ct);
+            VideoManagementDirectory = path;
+            ManagedVideos.Clear();
+            foreach (var file in files)
+            {
+                ManagedVideos.Add(new ManagedVideoItemViewModel(file));
+            }
+
+            HasManagedVideos = ManagedVideos.Count > 0;
+            VideoManagementMessage = HasManagedVideos
+                ? $"{ManagedVideos.Count} 件の動画を読み込みました。"
+                : "指定フォルダに対応する動画ファイルはありません。";
+        }
+        catch (OperationCanceledException)
+        {
+            VideoManagementMessage = "フォルダの読み込みをキャンセルしました。";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "動画管理フォルダの読み込みに失敗");
+            VideoManagementMessage = $"フォルダの読み込みに失敗しました: {ex.Message}";
+            ShowToast("動画管理フォルダの読み込みに失敗しました。", true);
+        }
+    }
+
+    /// <summary>区間編集で保存したクリップを、元動画が一覧にある場合だけ名前順で追加する。</summary>
+    public bool AddClipToManagedVideos(string sourcePath, string clipPath)
+    {
+        if (!ManagedVideos.Any(video => PathsEqual(video.FilePath, sourcePath)) ||
+            ManagedVideos.Any(video => PathsEqual(video.FilePath, clipPath)))
+        {
+            return false;
+        }
+
+        var clip = new ManagedVideoItemViewModel(
+            new ManagedVideoFile(clipPath, Path.GetFileName(clipPath), new FileInfo(clipPath).Length));
+        // Keep the same name order as the folder scan.
+        var index = ManagedVideos.TakeWhile(video =>
+            StringComparer.OrdinalIgnoreCase.Compare(video.FileName, clip.FileName) < 0).Count();
+        ManagedVideos.Insert(index, clip);
+        VideoManagementMessage = $"{clip.FileName} を追加しました（{ManagedVideos.Count} 件）。";
+        return true;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanProcessManagedVideos), IncludeCancelCommand = true)]
+    private async Task ProcessManagedVideosAsync(CancellationToken ct)
+    {
+        IsProcessingManagedVideos = true;
+        foreach (var item in ManagedVideos)
+        {
+            item.Reset();
+        }
+
+        VideoManagementMessage = $"再変換を開始します: 0/{ManagedVideos.Count}";
+        var byPath = ManagedVideos.ToDictionary(
+            item => item.FilePath,
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var progress = new Progress<VideoManagementProgress>(value =>
+        {
+            if (byPath.TryGetValue(value.FilePath, out var item))
+            {
+                item.Update(value.State, value.Message);
+            }
+            VideoManagementMessage =
+                $"再変換中: {value.CompletedCount}/{value.TotalCount} - {Path.GetFileName(value.FilePath)}";
+        });
+
+        try
+        {
+            var result = await _videoManagement.ProcessAsync(
+                ManagedVideos.Select(item => item.FilePath).ToArray(),
+                new VideoManagementProcessingOptions(
+                    NormalizeManagedVideos,
+                    UpscaleManagedVideosToFhd,
+                    DefaultTargetLoudnessLufs,
+                    DefaultTargetLoudnessRange,
+                    DefaultTargetTruePeakDb,
+                    SelectedVideoManagementOutputMode!.Mode,
+                    IsManagedVideoSeparateOutput ? VideoManagementOutputDirectory : null,
+                    ExcludeExtraMediaStreamsForManagedVideos),
+                progress,
+                ct);
+            VideoManagementMessage =
+                $"再変換完了: 成功 {result.SucceededCount} 件 / 失敗 {result.FailedCount} 件";
+            ShowToast(VideoManagementMessage, result.FailedCount > 0);
+        }
+        catch (OperationCanceledException)
+        {
+            VideoManagementMessage = "動画の再変換をキャンセルしました。元ファイルは保持されています。";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "動画管理の一括再変換に失敗");
+            VideoManagementMessage = $"再変換に失敗しました: {ex.Message}";
+            ShowToast("動画管理の再変換に失敗しました。", true);
+        }
+        finally
+        {
+            IsProcessingManagedVideos = false;
+        }
+    }
+
+    [RelayCommand]
+    private void SetVideoManagementOutputDirectory(string? directory)
+    {
+        if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
+        {
+            VideoManagementOutputDirectory = Path.GetFullPath(directory);
+            if (!string.IsNullOrWhiteSpace(VideoManagementDirectory) &&
+                PathsEqual(VideoManagementDirectory, VideoManagementOutputDirectory))
+            {
+                VideoManagementMessage = "原本を保持するには、動画フォルダとは異なる出力先を指定してください。";
+            }
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanImportFilesFromOutputDirectory))]
+    private async Task ImportFilesFromOutputDirectoryAsync()
+    {
+        IsImportingCompletedFiles = true;
+        var directory = ResolveOutputDirectory();
+        QueueMessage = $"保存先を走査しています: {directory}";
+        try
+        {
+            var options = new DownloadOptions
+            {
+                Url = new Uri(directory).AbsoluteUri,
+                OutputDirectory = directory,
+                OutputTemplate = ResolveOutputTemplate(),
+                NormalizeAudio = true,
+                UpscaleToFhd = true,
+                TargetLoudnessLufs = DefaultTargetLoudnessLufs,
+                TargetTruePeakDb = DefaultTargetTruePeakDb,
+                TargetLoudnessRange = DefaultTargetLoudnessRange,
+                NormalizationMode = AudioNormalizationMode.LightReNormalize,
+            };
+            var importedCount = await _queue.ImportCompletedFilesAsync(directory, options);
+            QueueMessage = importedCount > 0
+                ? $"保存先から {importedCount} 件を取り込みました"
+                : "保存先に未登録のメディアはありませんでした";
+            ShowToast(QueueMessage, false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "保存先からのメディア取り込みに失敗");
+            QueueMessage = $"保存先からの取り込みに失敗しました: {ex.Message}";
+            ShowToast("保存先からの取り込みに失敗しました。", true);
+        }
+        finally
+        {
+            IsImportingCompletedFiles = false;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanReprocessCompletedVideos))]
+    private async Task ReprocessCompletedVideosAsync()
+    {
+        IsReprocessingCompletedVideos = true;
+        QueueMessage = "完了済み動画を再処理しています...";
+        try
+        {
+            var processedCount = await _queue.ReprocessCompletedVideosAsync(
+                ExcludeExtraMediaStreamsForCompletedReprocess);
+            QueueMessage = processedCount > 0
+                ? $"完了済み動画 {processedCount} 件を再処理しました"
+                : "再処理できる完了済み動画はありませんでした";
+            ShowToast(QueueMessage, false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "完了済み動画の一括再処理に失敗");
+            QueueMessage = $"一括再処理に失敗しました: {ex.Message}";
+            ShowToast("完了済み動画の一括再処理に失敗しました。", true);
+        }
+        finally
+        {
+            IsReprocessingCompletedVideos = false;
+        }
+    }
+
     /// <summary>URL を解析し、動画/音声候補またはプレイリスト項目を更新する。</summary>
     [RelayCommand(CanExecute = nameof(CanAnalyzeUrl), IncludeCancelCommand = true)]
     private async Task AnalyzeUrlAsync(CancellationToken ct)
@@ -820,6 +1142,7 @@ public partial class MainViewModel : ViewModelBase
                 SelectedAudioFormatOption?.FormatId,
                 NormalizeAudioForCurrent,
                 UpscaleToFhdForCurrent,
+                ExcludeExtraMediaStreamsForCurrent,
                 startSeconds,
                 endSeconds);
             await _queue.EnqueueAsync(info.Title ?? url, options, ct);
@@ -885,6 +1208,7 @@ public partial class MainViewModel : ViewModelBase
                     entry.SelectedAudioFormatId,
                     entry.UseNormalizeOverride ? entry.NormalizeAudioOverride : NormalizeAudioForCurrent,
                     UpscaleToFhdForCurrent,
+                    ExcludeExtraMediaStreamsForCurrent,
                     startSeconds,
                     endSeconds);
                 await _queue.EnqueueAsync(entry.Title, options, ct);
@@ -1379,7 +1703,9 @@ public partial class MainViewModel : ViewModelBase
             {
                 DefaultFormatModeKey = mode.Key,
                 DefaultNormalizeAudio = DefaultNormalizeAudio,
+                DefaultNormalizationMode = DefaultNormalizationMode,
                 DefaultUpscaleToFhd = DefaultUpscaleToFhd,
+                DefaultExcludeExtraMediaStreams = DefaultExcludeExtraMediaStreams,
                 DefaultTargetLoudnessLufs = DefaultTargetLoudnessLufs,
                 DefaultTargetTruePeakDb = DefaultTargetTruePeakDb,
                 DefaultTargetLoudnessRange = DefaultTargetLoudnessRange,
@@ -1816,6 +2142,7 @@ public partial class MainViewModel : ViewModelBase
         string? selectedAudioFormatId,
         bool? normalizeOverride,
         bool upscaleToFhd,
+        bool excludeExtraMediaStreams,
         int? startSeconds,
         int? endSeconds)
     {
@@ -1839,11 +2166,13 @@ public partial class MainViewModel : ViewModelBase
                 EndTimeSeconds = effectiveEnd,
                 NormalizeAudio = normalize,
                 UpscaleToFhd = upscaleToFhd,
+                ExcludeExtraMediaStreams = excludeExtraMediaStreams,
                 TargetLoudnessLufs = DefaultTargetLoudnessLufs,
                 TargetTruePeakDb = DefaultTargetTruePeakDb,
                 TargetLoudnessRange = DefaultTargetLoudnessRange,
                 NormalizeStartTimeSeconds = startSeconds,
                 NormalizeEndTimeSeconds = endSeconds,
+                NormalizationMode = DefaultNormalizationMode,
             },
             FormatModeAudioOnly => new DownloadOptions
             {
@@ -1859,11 +2188,13 @@ public partial class MainViewModel : ViewModelBase
                 EndTimeSeconds = effectiveEnd,
                 NormalizeAudio = normalize,
                 UpscaleToFhd = false,
+                ExcludeExtraMediaStreams = false,
                 TargetLoudnessLufs = DefaultTargetLoudnessLufs,
                 TargetTruePeakDb = DefaultTargetTruePeakDb,
                 TargetLoudnessRange = DefaultTargetLoudnessRange,
                 NormalizeStartTimeSeconds = startSeconds,
                 NormalizeEndTimeSeconds = endSeconds,
+                NormalizationMode = DefaultNormalizationMode,
             },
             FormatModeSelect => new DownloadOptions
             {
@@ -1878,11 +2209,13 @@ public partial class MainViewModel : ViewModelBase
                 EndTimeSeconds = effectiveEnd,
                 NormalizeAudio = normalize,
                 UpscaleToFhd = upscaleToFhd,
+                ExcludeExtraMediaStreams = excludeExtraMediaStreams,
                 TargetLoudnessLufs = DefaultTargetLoudnessLufs,
                 TargetTruePeakDb = DefaultTargetTruePeakDb,
                 TargetLoudnessRange = DefaultTargetLoudnessRange,
                 NormalizeStartTimeSeconds = startSeconds,
                 NormalizeEndTimeSeconds = endSeconds,
+                NormalizationMode = DefaultNormalizationMode,
             },
             _ => new DownloadOptions
             {
@@ -1893,11 +2226,13 @@ public partial class MainViewModel : ViewModelBase
                 EndTimeSeconds = effectiveEnd,
                 NormalizeAudio = normalize,
                 UpscaleToFhd = upscaleToFhd,
+                ExcludeExtraMediaStreams = excludeExtraMediaStreams,
                 TargetLoudnessLufs = DefaultTargetLoudnessLufs,
                 TargetTruePeakDb = DefaultTargetTruePeakDb,
                 TargetLoudnessRange = DefaultTargetLoudnessRange,
                 NormalizeStartTimeSeconds = startSeconds,
                 NormalizeEndTimeSeconds = endSeconds,
+                NormalizationMode = DefaultNormalizationMode,
             },
         };
     }
@@ -2185,8 +2520,13 @@ public partial class MainViewModel : ViewModelBase
     {
         DefaultNormalizeAudio = settings.DefaultNormalizeAudio;
         NormalizeAudioForCurrent = settings.DefaultNormalizeAudio;
+        DefaultNormalizationMode = settings.DefaultNormalizationMode;
+        SelectedNormalizationMode = NormalizationModes.FirstOrDefault(option => option.Key == settings.DefaultNormalizationMode)
+            ?? NormalizationModes[0];
         DefaultUpscaleToFhd = settings.DefaultUpscaleToFhd;
         UpscaleToFhdForCurrent = settings.DefaultUpscaleToFhd;
+        DefaultExcludeExtraMediaStreams = settings.DefaultExcludeExtraMediaStreams;
+        ExcludeExtraMediaStreamsForCurrent = settings.DefaultExcludeExtraMediaStreams;
         DefaultTargetLoudnessLufs = settings.DefaultTargetLoudnessLufs;
         DefaultTargetTruePeakDb = settings.DefaultTargetTruePeakDb;
         DefaultTargetLoudnessRange = settings.DefaultTargetLoudnessRange;
@@ -2298,6 +2638,7 @@ public partial class MainViewModel : ViewModelBase
         var active = items.Count(item => item.Status is
             DownloadQueueStatus.Running or DownloadQueueStatus.PostProcessing or DownloadQueueStatus.Normalizing or DownloadQueueStatus.Upscaling);
         var waiting = items.Count(item => item.Status == DownloadQueueStatus.Queued);
+        HasRunningQueueItems = active > 0;
 
         QueueSummary = items.Length == 0
             ? "キューは空です"
@@ -2404,6 +2745,12 @@ public partial class MainViewModel : ViewModelBase
         return directory;
     }
 
+    private static bool PathsEqual(string first, string second) =>
+        string.Equals(
+            Path.GetFullPath(first).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(second).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
     private string ResolvePersistedOutputDirectory()
     {
         var persisted = _settings.DefaultOutputDirectory?.Trim();
@@ -2424,4 +2771,10 @@ public sealed record NormalizationPresetOption(
     double? TargetTruePeakDb,
     double? TargetLra);
 
+public sealed record NormalizationModeOption(AudioNormalizationMode Key, string Label);
+
 public sealed record PreviewQualityOption(string Key, string Label, string Description);
+
+public sealed record VideoManagementOutputModeOption(
+    VideoManagementOutputMode Mode,
+    string Label);

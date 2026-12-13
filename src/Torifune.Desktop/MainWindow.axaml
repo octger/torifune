@@ -4,6 +4,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:vm="using:Torifune.ViewModels"
         xmlns:conv="using:Torifune.Desktop.Converters"
+        xmlns:local="using:Torifune.Desktop"
         xmlns:vlc="clr-namespace:LibVLCSharp.Avalonia;assembly=LibVLCSharp.Avalonia"
         mc:Ignorable="d" d:DesignWidth="1360" d:DesignHeight="1000"
         x:Name="Root"
@@ -12,12 +13,21 @@
         Width="1360" Height="1000"
         MinWidth="1080" MinHeight="840"
         SizeToContent="Height"
+        ClosingBehavior="OwnerWindowOnly"
         WindowStartupLocation="CenterScreen"
         Icon="/Assets/torifune-icon.ico"
         Title="Torifune">
 
     <Window.Resources>
         <conv:FilePathToBitmapConverter x:Key="FilePathToBitmapConverter" />
+        <DataTemplate x:Key="VideoSearchTemplate" x:DataType="vm:VideoListSearchViewModel">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBox Text="{Binding SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         PlaceholderText="ファイル名で検索" AutomationProperties.Name="ファイル名で検索" />
+                <CheckBox Grid.Column="1" Content="ファジー検索" IsChecked="{Binding IsFuzzy}"
+                          ToolTip.Tip="文字の順序が同じなら、間に別の文字があっても一致します（例：東旅 → 東京旅行）。" />
+            </Grid>
+        </DataTemplate>
     </Window.Resources>
 
     <Grid RowDefinitions="*,Auto">
@@ -96,6 +106,10 @@
                                           IsChecked="{Binding UpscaleToFhdForCurrent}"
                                           VerticalAlignment="Center"
                                           ToolTip.Tip="FHD未満の映像をアスペクト比維持・黒帯補完で1920x1080へ変換します。処理時間とファイルサイズが増加します。" />
+                                <CheckBox Content="マルチストリームなし"
+                                      IsChecked="{Binding ExcludeExtraMediaStreamsForCurrent}"
+                                      VerticalAlignment="Center"
+                                      ToolTip.Tip="先頭の映像/音声だけを残し、カバー画像などの追加ストリームを除外します。カーナビ互換性向けです。" />
                                 <Button Content="解析中止"
                                         Command="{Binding AnalyzeUrlCancelCommand}"
                                         IsVisible="{Binding IsAnalyzingUrl}" />
@@ -410,16 +424,17 @@
 
                 <Border Classes="card" Grid.Row="3">
                     <Grid RowDefinitions="Auto,*" RowSpacing="8">
-                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto,8,Auto">
                             <TextBlock Text="{Binding QueueMessage}" Classes="muted" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="1" Text="{Binding QueueSummary}" FontWeight="SemiBold" />
+                            <Button Grid.Column="1"
+                                    Content="保存先から取り込む"
+                                    Command="{Binding ImportFilesFromOutputDirectoryCommand}"
+                                    ToolTip.ShowOnDisabled="True"
+                                    ToolTip.Tip="現在の保存先直下にある未登録の動画・音声ファイルを完了済みアイテムとして追加します。ダウンロードや後処理の実行中は使えません。" />
+                            <TextBlock Grid.Column="3" Text="{Binding QueueSummary}" FontWeight="SemiBold" VerticalAlignment="Center" />
                         </Grid>
                         <Grid Grid.Row="1">
-                            <TextBlock Text="URLを追加すると、ここに進捗が表示されます。"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       Classes="muted" IsVisible="{Binding !HasQueueItems}" />
-
-                            <TabControl IsVisible="{Binding HasQueueItems}">
+                            <TabControl x:Name="QueueTabs" SelectionChanged="QueueTabs_SelectionChanged">
                                 <TabItem Header="進行中">
                                     <Grid>
                                         <TextBlock Text="進行中の項目はありません。"
@@ -488,13 +503,29 @@
                                 </TabItem>
 
                                 <TabItem Header="完了">
-                                    <Grid>
-                                        <TextBlock Text="完了済みの項目はありません。"
+                                    <Grid RowDefinitions="Auto,*" RowSpacing="8">
+                                        <StackPanel Grid.Row="0"
+                                                Orientation="Horizontal"
+                                                Spacing="8"
+                                                HorizontalAlignment="Right"
+                                                IsVisible="{Binding HasCompletedQueueItems}">
+                                            <CheckBox Content="マルチストリームなし"
+                                                  IsChecked="{Binding ExcludeExtraMediaStreamsForCompletedReprocess}"
+                                                  VerticalAlignment="Center"
+                                                  ToolTip.Tip="再処理時に先頭の映像/音声だけを残し、カバー画像などの追加ストリームを除外します。" />
+                                            <Button Content="完了済み動画を再処理"
+                                                Command="{Binding ReprocessCompletedVideosCommand}"
+                                                ToolTip.ShowOnDisabled="True"
+                                                ToolTip.Tip="完了済みの全動画を現在の音声正規化で上書き処理し、FHD未満の映像は1920x1080へ変換します。動画管理の再変換中は使えません。" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Row="1"
+                                                   Text="完了済みの項目はありません。"
                                                    HorizontalAlignment="Center"
                                                    VerticalAlignment="Center"
                                                    Classes="muted"
                                                    IsVisible="{Binding !HasCompletedQueueItems}" />
-                                        <ListBox x:Name="CompletedQueueList"
+                                        <ListBox Grid.Row="1"
+                                                 x:Name="CompletedQueueList"
                                                  ItemsSource="{Binding CompletedQueueItems}"
                                                  SelectedItem="{Binding SelectedQueueItem}"
                                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -508,7 +539,7 @@
                                             <ListBox.ItemTemplate>
                                                 <DataTemplate x:DataType="vm:DownloadQueueItemViewModel">
                                                     <Border BorderBrush="{DynamicResource QueueItemDividerBrush}" BorderThickness="0,0,0,1" Padding="10,12">
-                                                        <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="6">
+                                                        <Grid RowDefinitions="Auto,Auto,Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="6">
                                                             <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8">
                                                                 <TextBlock Text="●" Foreground="{Binding StatusColor}" />
                                                                 <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
@@ -536,6 +567,10 @@
                                                                             Command="{Binding UpscaleToFhdCommand}"
                                                                             IsVisible="{Binding CanUpscaleToFhd}"
                                                                             ToolTip.Tip="元ファイルをアスペクト比維持で1920x1080へ変換します。" />
+                                                                    <Button Content="区間編集"
+                                                                            Click="EditCompletedClip_Click"
+                                                                            IsVisible="{Binding CanEditClip}"
+                                                                            ToolTip.Tip="「区間編集」タブで開始・終了時刻を指定し、指定区間を別ファイルに保存します。" />
                                                                     <Button Content="再生" Command="{Binding OpenOutputFileCommand}" IsVisible="{Binding CanOpenOutputFile}" />
                                                                     <Button Content="フォルダ" Command="{Binding OpenOutputFolderCommand}" IsVisible="{Binding CanOpenOutputFolder}" />
                                                                     <Button Content="削除" Command="{Binding RemoveCommand}" />
@@ -552,6 +587,150 @@
                                                 </DataTemplate>
                                             </ListBox.ItemTemplate>
                                         </ListBox>
+                                    </Grid>
+                                </TabItem>
+
+                                <TabItem Header="動画管理">
+                                    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" RowSpacing="8">
+                                        <Grid Grid.Row="0" ColumnDefinitions="*,8,Auto">
+                                            <TextBox Grid.Column="0"
+                                                     Text="{Binding VideoManagementDirectory}"
+                                                     PlaceholderText="動画フォルダ"
+                                                     IsReadOnly="True" />
+                                            <Button Grid.Column="2"
+                                                    Content="フォルダ選択"
+                                                    IsEnabled="{Binding !IsProcessingManagedVideos}"
+                                                    Click="BrowseVideoManagementDirectory_Click" />
+                                        </Grid>
+
+                                        <Grid Grid.Row="1" ColumnDefinitions="Auto,16,Auto,16,Auto,*,Auto,8,Auto">
+                                            <CheckBox Grid.Column="0"
+                                                      Content="音声ノーマライズ"
+                                                      IsChecked="{Binding NormalizeManagedVideos}"
+                                                      IsEnabled="{Binding !IsProcessingManagedVideos}" />
+                                            <CheckBox Grid.Column="2"
+                                                      Content="FHDアップスケール"
+                                                      IsChecked="{Binding UpscaleManagedVideosToFhd}"
+                                                      IsEnabled="{Binding !IsProcessingManagedVideos}" />
+                                            <CheckBox Grid.Column="4"
+                                                      Content="マルチストリームなし"
+                                                      IsChecked="{Binding ExcludeExtraMediaStreamsForManagedVideos}"
+                                                      IsEnabled="{Binding !IsProcessingManagedVideos}"
+                                                      ToolTip.Tip="先頭の映像/音声だけを残し、カバー画像などの追加ストリームを除外します。" />
+                                            <TextBlock Grid.Column="5"
+                                                       Margin="12,0,0,0"
+                                                       Text="{Binding VideoManagementMessage}"
+                                                       Classes="muted"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <Button Grid.Column="6"
+                                                    Content="全動画を再変換"
+                                                    Command="{Binding ProcessManagedVideosCommand}"
+                                                    ToolTip.ShowOnDisabled="True"
+                                                    ToolTip.Tip="検索で非表示の動画も含め、フォルダ内の全動画を再変換します。処理を1つ以上選び、別フォルダ出力では動画フォルダと異なる出力先を選んでください。完了済み動画の再処理中は使えません。"
+                                                    IsVisible="{Binding !IsProcessingManagedVideos}" />
+                                            <Button Grid.Column="8"
+                                                    Content="中止"
+                                                    Command="{Binding ProcessManagedVideosCancelCommand}"
+                                                    IsVisible="{Binding IsProcessingManagedVideos}" />
+                                        </Grid>
+
+                                        <Grid Grid.Row="2" ColumnDefinitions="Auto,8,260,8,*,8,Auto">
+                                            <TextBlock Grid.Column="0"
+                                                       Text="出力方法"
+                                                       VerticalAlignment="Center" />
+                                            <ComboBox Grid.Column="2"
+                                                      ItemsSource="{Binding VideoManagementOutputModes}"
+                                                      SelectedItem="{Binding SelectedVideoManagementOutputMode}"
+                                                      IsEnabled="{Binding !IsProcessingManagedVideos}">
+                                                <ComboBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding Label}" />
+                                                    </DataTemplate>
+                                                </ComboBox.ItemTemplate>
+                                            </ComboBox>
+                                            <TextBox Grid.Column="4"
+                                                     Text="{Binding VideoManagementOutputDirectory}"
+                                                     PlaceholderText="変換後ファイルの出力先"
+                                                     IsReadOnly="True"
+                                                     IsVisible="{Binding IsManagedVideoSeparateOutput}" />
+                                            <Button Grid.Column="6"
+                                                    Content="出力先選択"
+                                                    Click="BrowseVideoManagementOutputDirectory_Click"
+                                                    IsEnabled="{Binding !IsProcessingManagedVideos}"
+                                                    IsVisible="{Binding IsManagedVideoSeparateOutput}" />
+                                        </Grid>
+
+                                        <ContentControl Grid.Row="3" Content="{Binding ManagedVideoSearch}" ContentTemplate="{StaticResource VideoSearchTemplate}"
+                                                        HorizontalContentAlignment="Stretch" />
+                                        <Grid Grid.Row="4">
+                                            <TextBlock Text="動画ファイルはありません。"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       Classes="muted"
+                                                       IsVisible="{Binding !HasManagedVideos}" />
+                                            <ListBox x:Name="ManagedVideoList"
+                                                     ItemsSource="{Binding ManagedVideoSearch.Results}"
+                                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                     IsVisible="{Binding HasManagedVideos}">
+                                                <ListBox.Styles>
+                                                    <Style Selector="ListBoxItem">
+                                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                    </Style>
+                                                </ListBox.Styles>
+                                                <ListBox.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:ManagedVideoItemViewModel">
+                                                        <Border BorderBrush="{DynamicResource QueueItemDividerBrush}"
+                                                                BorderThickness="0,0,0,1"
+                                                                Padding="10,9">
+                                                            <Grid ColumnDefinitions="Auto,8,*,12,Auto,12,Auto">
+                                                                <TextBlock Grid.Column="0" Text="●" Foreground="{Binding StatusColor}" />
+                                                                <TextBlock Grid.Column="2"
+                                                                           Text="{Binding FileName}"
+                                                                           FontWeight="SemiBold"
+                                                                           TextTrimming="CharacterEllipsis" />
+                                                                <TextBlock Grid.Column="4"
+                                                                           Text="{Binding FileSizeText}"
+                                                                           Classes="muted" />
+                                                                <TextBlock Grid.Column="6"
+                                                                           Text="{Binding StatusText}"
+                                                                           Foreground="{Binding StatusColor}"
+                                                                           MaxWidth="320"
+                                                                           TextTrimming="CharacterEllipsis" />
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ListBox.ItemTemplate>
+                                            </ListBox>
+                                            <TextBlock Text="検索に一致する動画はありません。" Classes="muted" HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center" IsVisible="{Binding ManagedVideoSearch.HasNoMatches}" />
+                                        </Grid>
+                                    </Grid>
+                                </TabItem>
+
+                                <TabItem x:Name="ClipEditorTab" Header="区間編集">
+                                    <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+                                        <Grid Grid.Row="0" ColumnDefinitions="*,8,Auto">
+                                            <TextBox Grid.Column="0"
+                                                     Text="{Binding VideoManagementDirectory}"
+                                                     PlaceholderText="動画フォルダ（「動画管理」タブと共通）"
+                                                     IsReadOnly="True" />
+                                            <Button Grid.Column="2"
+                                                    Content="フォルダ選択"
+                                                    IsEnabled="{Binding !IsProcessingManagedVideos}"
+                                                    Click="BrowseVideoManagementDirectory_Click" />
+                                        </Grid>
+                                        <ContentControl Grid.Row="1" Content="{Binding ClipVideoSearch}" ContentTemplate="{StaticResource VideoSearchTemplate}"
+                                                        HorizontalContentAlignment="Stretch" IsVisible="{Binding !IsProcessingManagedVideos}" />
+                                        <TextBlock Grid.Row="2"
+                                                   Text="「動画管理」タブで再変換中です。完了後に区間編集できます。"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,24"
+                                                   Classes="muted"
+                                                   IsVisible="{Binding IsProcessingManagedVideos}" />
+                                        <!-- MainWindow hides the editor during batch processing so the preview does not hold files that may be overwritten. -->
+                                        <local:ClipEditorView Grid.Row="2" x:Name="ClipEditor" />
                                     </Grid>
                                 </TabItem>
                             </TabControl>
@@ -589,7 +768,7 @@
 
                 <Border Classes="card" Grid.Row="1" IsVisible="{Binding IsSettingsOpen}" MaxHeight="320">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
+                        <Grid x:Name="SettingsGrid" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8" Margin="0,0,16,0">
                         <TextBlock Grid.Row="0" Classes="h2" Text="設定" />
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,8,*">
                             <TextBlock Grid.Column="0" Text="既定方式" VerticalAlignment="Center" />
@@ -601,14 +780,17 @@
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
                         </Grid>
-                        <Grid Grid.Row="2" ColumnDefinitions="Auto,8,110,12,*">
+                        <Grid Grid.Row="2" ColumnDefinitions="Auto,8,110,*" RowDefinitions="Auto,Auto" RowSpacing="8">
                             <TextBlock Grid.Column="0" Text="並列数" VerticalAlignment="Center" />
                             <NumericUpDown Grid.Column="2" Minimum="1" Maximum="8" Value="{Binding DefaultMaxConcurrentDownloads}" />
-                            <StackPanel Grid.Column="4" Spacing="4">
+                            <StackPanel Grid.Row="1" Grid.ColumnSpan="4" Spacing="4">
                                 <CheckBox Content="既定で音声正規化を有効" IsChecked="{Binding DefaultNormalizeAudio}" />
                                 <CheckBox Content="既定でFHD変換を有効"
                                           IsChecked="{Binding DefaultUpscaleToFhd}"
                                           ToolTip.Tip="新しく追加するFHD未満の映像を1920x1080へ変換します。" />
+                                <CheckBox Content="既定でマルチストリームなし"
+                                          IsChecked="{Binding DefaultExcludeExtraMediaStreams}"
+                                          ToolTip.Tip="新しく追加する動画で先頭の映像/音声だけを残し、カバー画像などの追加ストリームを除外します。" />
                             </StackPanel>
                         </Grid>
 
@@ -626,6 +808,19 @@
                         </Grid>
 
                         <Grid Grid.Row="4" ColumnDefinitions="Auto,8,*">
+                            <TextBlock Grid.Column="0" Text="正規化方式" VerticalAlignment="Center" />
+                            <ComboBox Grid.Column="2"
+                                      ItemsSource="{Binding NormalizationModes}"
+                                      SelectedItem="{Binding SelectedNormalizationMode}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </Grid>
+
+                        <Grid Grid.Row="5" ColumnDefinitions="Auto,8,*">
                             <TextBlock Grid.Column="0" Text="正規化プリセット" VerticalAlignment="Center" />
                             <ComboBox Grid.Column="2"
                                       ItemsSource="{Binding NormalizationPresets}"
@@ -638,40 +833,45 @@
                             </ComboBox>
                         </Grid>
 
-                        <Grid Grid.Row="5" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
-                            <Grid Grid.Row="0" ColumnDefinitions="Auto,8,*">
-                                <TextBlock Grid.Column="0"
-                                           Text="LUFS"
-                                           VerticalAlignment="Center"
-                                           ToolTip.Tip="LUFS: 聴感に近い平均ラウドネスです。" />
-                                <NumericUpDown Grid.Column="2" Minimum="-70" Maximum="-5" Increment="0.5" Value="{Binding DefaultTargetLoudnessLufs}" FormatString="F1" />
-                            </Grid>
-                            <Grid Grid.Row="1" ColumnDefinitions="Auto,8,*">
-                                <TextBlock Grid.Column="0"
-                                           Text="TruePeak"
-                                           VerticalAlignment="Center"
-                                           ToolTip.Tip="TruePeak: サンプル間を含む最大ピークです。0 dBTP 超えを避けるために使います。" />
-                                <NumericUpDown Grid.Column="2" Minimum="-9" Maximum="0" Increment="0.1" Value="{Binding DefaultTargetTruePeakDb}" FormatString="F1" />
-                            </Grid>
-                            <Grid Grid.Row="2" ColumnDefinitions="Auto,8,*">
-                                <TextBlock Grid.Column="0"
-                                           Text="LRA"
-                                           VerticalAlignment="Center"
-                                           ToolTip.Tip="LRA: ラウドネスの揺れ幅です。抑揚の大きさを表します。" />
-                                <NumericUpDown Grid.Column="2" Minimum="1" Maximum="50" Increment="0.5" Value="{Binding DefaultTargetLoudnessRange}" FormatString="F1" />
-                            </Grid>
+                        <Grid Grid.Row="6" ColumnDefinitions="Auto,8,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+                            <TextBlock Grid.Row="0"
+                                       Grid.Column="0"
+                                       Text="LUFS"
+                                       VerticalAlignment="Center"
+                                       ToolTip.Tip="LUFS: 聴感に近い平均ラウドネスです。" />
+                            <NumericUpDown Grid.Row="0" Grid.Column="2" Minimum="-70" Maximum="-5" Increment="0.5" Value="{Binding DefaultTargetLoudnessLufs}" FormatString="F1" />
+                            <TextBlock Grid.Row="1"
+                                       Grid.Column="0"
+                                       Text="TruePeak"
+                                       VerticalAlignment="Center"
+                                       ToolTip.Tip="TruePeak: サンプル間を含む最大ピークです。0 dBTP 超えを避けるために使います。" />
+                            <NumericUpDown Grid.Row="1" Grid.Column="2" Minimum="-9" Maximum="0" Increment="0.1" Value="{Binding DefaultTargetTruePeakDb}" FormatString="F1" />
+                            <TextBlock Grid.Row="2"
+                                       Grid.Column="0"
+                                       Text="LRA"
+                                       VerticalAlignment="Center"
+                                       ToolTip.Tip="LRA: ラウドネスの揺れ幅です。抑揚の大きさを表します。" />
+                            <NumericUpDown Grid.Row="2" Grid.Column="2" Minimum="1" Maximum="50" Increment="0.5" Value="{Binding DefaultTargetLoudnessRange}" FormatString="F1" />
                         </Grid>
 
-                        <Grid Grid.Row="6" ColumnDefinitions="*,8,Auto">
-                            <TextBox Grid.Column="0" Text="{Binding DefaultOutputDirectory}" PlaceholderText="保存先フォルダ" />
-                            <Button Grid.Column="2" Content="参照..." Click="BrowseOutputDirectory_Click" />
+                        <Grid Grid.Row="7" ColumnDefinitions="Auto,8,*,8,Auto">
+                            <TextBlock Grid.Column="0" Text="既定の保存先" VerticalAlignment="Center" />
+                            <TextBox Grid.Column="2" Text="{Binding DefaultOutputDirectory}" PlaceholderText="保存先フォルダ" />
+                            <Button Grid.Column="4" Content="参照..." Click="BrowseOutputDirectory_Click" />
                         </Grid>
 
-                        <Grid Grid.Row="7" ColumnDefinitions="*,8,Auto,8,Auto">
-                            <TextBox Grid.Column="0" Text="{Binding DefaultOutputTemplate}" PlaceholderText="%(title)s [%(id)s].%(ext)s" />
-                            <Button Grid.Column="2" Content="キャッシュ削除" Command="{Binding ClearPreviewCachesCommand}" />
-                            <Button Grid.Column="4" Content="保存" Classes="primary" Command="{Binding SaveSettingsCommand}" />
+                        <Grid Grid.Row="8" ColumnDefinitions="Auto,8,*">
+                            <TextBlock Grid.Column="0" Text="ファイル名形式" VerticalAlignment="Center" />
+                            <TextBox Grid.Column="2"
+                                     Text="{Binding DefaultOutputTemplate}"
+                                     PlaceholderText="%(title)s [%(id)s].%(ext)s"
+                                     ToolTip.Tip="yt-dlp の出力テンプレートです。例: %(title)s [%(id)s].%(ext)s" />
                         </Grid>
+
+                        <StackPanel Grid.Row="9" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                            <Button Content="キャッシュ削除" Command="{Binding ClearPreviewCachesCommand}" />
+                            <Button Content="保存" Classes="primary" Command="{Binding SaveSettingsCommand}" />
+                        </StackPanel>
                         </Grid>
                     </ScrollViewer>
                 </Border>
@@ -843,7 +1043,13 @@
         <Border Grid.Row="1"
                 Background="{DynamicResource SystemControlBackgroundListLowBrush}"
                 Padding="10,6">
-            <TextBlock Text="Torifune" Classes="muted" HorizontalAlignment="Center" />
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.ColumnSpan="2" Text="Torifune" Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Content="ランダムSD転送（別ウィンドウ）"
+                        Click="OpenRandomTransfer_Click"
+                        ToolTip.Tip="保存済みファイルをSDへランダム順に転送する専用ウィンドウを開きます。" />
+            </Grid>
         </Border>
     </Grid>
 

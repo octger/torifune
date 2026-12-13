@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Torifune.Core.Models;
 using Torifune.Core.Platform;
+using Torifune.Core.Services.Normalization;
 using Torifune.Core.Services.PostProcessing;
 using Torifune.Core.Services.Queue;
 using Torifune.Core.Services.Ytdlp;
@@ -146,7 +147,162 @@ public sealed class DownloadQueueServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task 手動FHD変換中だった項目は元ファイルを保持した完了状態へ復元する()
+    public async Task 完了済み動画を一括でFHD判定と再正規化へ送れる()
+    {
+        var paths = new TestAppPaths(_tempDirectory);
+        Directory.CreateDirectory(paths.ConfigDirectory);
+        Directory.CreateDirectory(_tempDirectory);
+        var lowResolutionPath = Path.Combine(_tempDirectory, "low-resolution.mp4");
+        var fhdPath = Path.Combine(_tempDirectory, "fhd.mp4");
+        var audioPath = Path.Combine(_tempDirectory, "audio.m4a");
+        await File.WriteAllTextAsync(lowResolutionPath, "media");
+        await File.WriteAllTextAsync(fhdPath, "media");
+        await File.WriteAllTextAsync(audioPath, "audio");
+        var items = new[]
+        {
+            new DownloadQueueItem
+            {
+                Id = Guid.NewGuid(),
+                Title = "low-resolution",
+                Options = CreateOptions(1) with
+                {
+                    TargetLoudnessLufs = -14,
+                    TargetLoudnessRange = 9,
+                    TargetTruePeakDb = -1,
+                },
+                Status = DownloadQueueStatus.Completed,
+                OutputPath = lowResolutionPath,
+                VideoWidth = 1280,
+                VideoHeight = 720,
+                CompletedAt = DateTimeOffset.UtcNow,
+            },
+            new DownloadQueueItem
+            {
+                Id = Guid.NewGuid(),
+                Title = "fhd",
+                Options = CreateOptions(2),
+                Status = DownloadQueueStatus.Completed,
+                OutputPath = fhdPath,
+                VideoWidth = 1920,
+                VideoHeight = 1080,
+                CompletedAt = DateTimeOffset.UtcNow,
+            },
+            new DownloadQueueItem
+            {
+                Id = Guid.NewGuid(),
+                Title = "audio-only",
+                Options = CreateOptions(3) with { AudioOnly = true },
+                Status = DownloadQueueStatus.Completed,
+                OutputPath = audioPath,
+                CompletedAt = DateTimeOffset.UtcNow,
+            },
+        };
+        await File.WriteAllTextAsync(
+            Path.Combine(paths.ConfigDirectory, "queue.json"),
+            JsonSerializer.Serialize(items));
+        var postProcessing = new RecordingPostProcessingService();
+        await using var queue = new DownloadQueueService(
+            new ControlledYtdlpService(),
+            postProcessing,
+            paths,
+            NullLogger<DownloadQueueService>.Instance);
+        await queue.LoadAsync();
+
+        var processedCount = await queue.ReprocessCompletedVideosAsync(excludeExtraMediaStreams: true);
+
+        Assert.Equal(2, processedCount);
+        Assert.Equal(2, postProcessing.Calls.Count);
+        Assert.All(postProcessing.Calls, call =>
+        {
+            Assert.True(call.Options.NormalizeAudio);
+            Assert.True(call.Options.UpscaleToFhd);
+            Assert.True(call.Options.ExcludeExtraMediaStreams);
+            Assert.Equal(AudioNormalizationMode.LightReNormalize, call.Options.NormalizationMode);
+        });
+        var lowResolutionCall = Assert.Single(
+            postProcessing.Calls,
+            call => call.MediaPath == lowResolutionPath);
+        Assert.Equal(-14, lowResolutionCall.Options.TargetLoudnessLufs);
+        Assert.Equal(9, lowResolutionCall.Options.TargetLoudnessRange);
+        Assert.Equal(-1, lowResolutionCall.Options.TargetTruePeakDb);
+        Assert.DoesNotContain(postProcessing.Calls, call => call.MediaPath == audioPath);
+    }
+
+    [Fact]
+    public async Task 保存先の未登録メディアを完了項目として取り込める()
+    {
+        var paths = new TestAppPaths(_tempDirectory);
+        var mediaDirectory = Path.Combine(_tempDirectory, "media");
+        Directory.CreateDirectory(paths.ConfigDirectory);
+        Directory.CreateDirectory(mediaDirectory);
+        var existingPath = Path.Combine(mediaDirectory, "existing.mp4");
+        var videoPath = Path.Combine(mediaDirectory, "legacy video.mkv");
+        var audioPath = Path.Combine(mediaDirectory, "legacy audio.m4a");
+        await File.WriteAllTextAsync(existingPath, "media");
+        await File.WriteAllTextAsync(videoPath, "media");
+        await File.WriteAllTextAsync(audioPath, "audio");
+        await File.WriteAllTextAsync(Path.Combine(mediaDirectory, "notes.txt"), "text");
+        await File.WriteAllTextAsync(Path.Combine(mediaDirectory, "legacy.torifune-fhd.mp4"), "temp");
+        await File.WriteAllTextAsync(Path.Combine(mediaDirectory, "legacy.torifune-primary-streams.mp4"), "temp");
+        await File.WriteAllTextAsync(Path.Combine(mediaDirectory, "paused.f137.mp4"), "video part");
+        await File.WriteAllTextAsync(Path.Combine(mediaDirectory, "paused.f140.m4a"), "audio part");
+        await File.WriteAllTextAsync(Path.Combine(mediaDirectory, "paused.temp.mkv"), "merging");
+        var childDirectory = Path.Combine(mediaDirectory, "child");
+        Directory.CreateDirectory(childDirectory);
+        await File.WriteAllTextAsync(Path.Combine(childDirectory, "nested.mp4"), "media");
+        var persisted = new DownloadQueueItem
+        {
+            Id = Guid.NewGuid(),
+            Title = "existing",
+            Options = CreateOptions(1),
+            Status = DownloadQueueStatus.Completed,
+            OutputPath = existingPath,
+            CompletedAt = DateTimeOffset.UtcNow,
+        };
+        await File.WriteAllTextAsync(
+            Path.Combine(paths.ConfigDirectory, "queue.json"),
+            JsonSerializer.Serialize(new[] { persisted }));
+        await using var queue = new DownloadQueueService(
+            new ControlledYtdlpService(),
+            new NoOpPostProcessingService(),
+            paths,
+            NullLogger<DownloadQueueService>.Instance);
+        await queue.LoadAsync();
+        var importOptions = CreateOptions(2) with
+        {
+            OutputDirectory = mediaDirectory,
+            TargetLoudnessLufs = -14,
+            TargetLoudnessRange = 9,
+            TargetTruePeakDb = -1,
+        };
+
+        var importedCount = await queue.ImportCompletedFilesAsync(mediaDirectory, importOptions);
+
+        Assert.Equal(2, importedCount);
+        Assert.Equal(3, queue.Items.Count);
+        var importedVideo = Assert.Single(queue.Items, item => item.OutputPath == videoPath);
+        Assert.Equal("legacy video", importedVideo.Title);
+        Assert.Equal(DownloadQueueStatus.Completed, importedVideo.Status);
+        Assert.Equal(100, importedVideo.ProgressPercent);
+        Assert.False(importedVideo.Options.AudioOnly);
+        Assert.Equal(-14, importedVideo.Options.TargetLoudnessLufs);
+        var importedAudio = Assert.Single(queue.Items, item => item.OutputPath == audioPath);
+        Assert.True(importedAudio.Options.AudioOnly);
+        Assert.DoesNotContain(queue.Items, item => item.OutputPath?.Contains("torifune-") == true);
+        Assert.DoesNotContain(queue.Items, item => item.OutputPath?.Contains("paused.") == true);
+        Assert.DoesNotContain(queue.Items, item => item.OutputPath?.Contains("nested.mp4") == true);
+
+        Assert.Equal(0, await queue.ImportCompletedFilesAsync(mediaDirectory, importOptions));
+        Assert.Equal(3, queue.Items.Count);
+    }
+
+    [Theory]
+    [InlineData(DownloadQueueStatus.Upscaling)]
+    [InlineData(DownloadQueueStatus.Normalizing)]
+    [InlineData(DownloadQueueStatus.Paused)]
+    [InlineData(DownloadQueueStatus.Canceled)]
+    public async Task 手動後処理中だった項目は元ファイルを保持した完了状態へ復元する(
+        DownloadQueueStatus processingStatus)
     {
         var paths = new TestAppPaths(_tempDirectory);
         Directory.CreateDirectory(paths.ConfigDirectory);
@@ -158,7 +314,7 @@ public sealed class DownloadQueueServiceTests : IDisposable
             Id = Guid.NewGuid(),
             Title = "interrupted-upscale",
             Options = CreateOptions(1),
-            Status = DownloadQueueStatus.Upscaling,
+            Status = processingStatus,
             IsManualPostProcessing = true,
             OutputPath = outputPath,
             VideoWidth = 1280,
@@ -289,6 +445,7 @@ public sealed class DownloadQueueServiceTests : IDisposable
 
     private sealed class RecordingPostProcessingService : IMediaPostProcessingService
     {
+        public List<(string MediaPath, MediaPostProcessingOptions Options)> Calls { get; } = [];
         public int CallCount { get; private set; }
         public MediaPostProcessingOptions? LastOptions { get; private set; }
 
@@ -300,6 +457,7 @@ public sealed class DownloadQueueServiceTests : IDisposable
         {
             CallCount++;
             LastOptions = options;
+            Calls.Add((mediaPath, options));
             return Task.FromResult(new MediaPostProcessingResult(
                 mediaPath,
                 false,

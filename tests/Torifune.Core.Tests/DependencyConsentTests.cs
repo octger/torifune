@@ -9,6 +9,7 @@ using Torifune.Core.Services.Queue;
 using Torifune.Core.Services.Preview;
 using Torifune.Core.Services.Settings;
 using Torifune.Core.Services.Tools;
+using Torifune.Core.Services.VideoManagement;
 using Torifune.Core.Services.Ytdlp;
 using Torifune.ViewModels;
 
@@ -232,15 +233,125 @@ public class DependencyConsentTests
         Assert.Contains("既定のDownloads", viewModel.SettingsMessage);
     }
 
+    [Fact]
+    public async Task 区間編集で保存したクリップは元動画のある一覧へ名前順に追加され件数表示も更新される()
+    {
+        await using var env = new TransferTestEnvironment();
+        var first = Path.Combine(env.Source, "a.mp4");
+        var last = Path.Combine(env.Source, "c.mp4");
+        var clip = env.SourceFile("b.clip.mp4", "clip");
+        var videos = new NoOpVideoManagementService { Files = [first, last] };
+        var viewModel = CreateViewModel(new ConsentToolManager(), videoManagement: videos);
+        await viewModel.LoadVideoManagementDirectoryCommand.ExecuteAsync(env.Source);
+        Assert.Contains("2 件", viewModel.VideoManagementMessage);
+
+        Assert.True(viewModel.AddClipToManagedVideos(first, clip));
+        Assert.Equal(new[] { first, clip, last }, viewModel.ManagedVideos.Select(video => video.FilePath));
+        Assert.Equal(4, viewModel.ManagedVideos[1].FileSize);
+        Assert.Contains("3 件", viewModel.VideoManagementMessage);
+        Assert.False(viewModel.AddClipToManagedVideos(first, clip));
+
+        // An export that finishes after another folder was loaded must not leak into the new list.
+        videos.Files = [last];
+        await viewModel.LoadVideoManagementDirectoryCommand.ExecuteAsync(env.Source);
+        Assert.False(viewModel.AddClipToManagedVideos(first, clip));
+        Assert.Equal(new[] { last }, viewModel.ManagedVideos.Select(video => video.FilePath));
+    }
+
+    [Fact]
+    public async Task 動画検索中も追加と再読込を反映し再変換には非表示の動画も渡す()
+    {
+        await using var env = new TransferTestEnvironment();
+        var first = env.SourceFile("a.mp4");
+        var last = env.SourceFile("z.mkv");
+        var clip = env.SourceFile("a.clip.mp4");
+        var videos = new NoOpVideoManagementService { Files = [first, last] };
+        var vm = CreateViewModel(new ConsentToolManager(), videoManagement: videos);
+        vm.ManagedVideoSearch.SearchText = ".clip";
+        vm.ClipVideoSearch.SearchText = "MKV";
+        await vm.LoadVideoManagementDirectoryCommand.ExecuteAsync(env.Source);
+        Assert.True(vm.ManagedVideoSearch.HasNoMatches);
+        Assert.Equal(last, Assert.Single(vm.ClipVideoSearch.Results).FilePath);
+        vm.VideoManagementOutputDirectory = Path.GetTempPath();
+        Assert.True(vm.ProcessManagedVideosCommand.CanExecute(null));
+        await vm.ProcessManagedVideosCommand.ExecuteAsync(null);
+        Assert.Equal(new[] { first, last }, videos.ProcessedPaths);
+
+        Assert.True(vm.AddClipToManagedVideos(first, clip));
+        Assert.Equal(clip, Assert.Single(vm.ManagedVideoSearch.Results).FilePath);
+        Assert.False(vm.ManagedVideoSearch.HasNoMatches);
+        Assert.Equal(last, Assert.Single(vm.ClipVideoSearch.Results).FilePath);
+        videos.Files = [];
+        await vm.LoadVideoManagementDirectoryCommand.ExecuteAsync(env.Source);
+        Assert.Empty(vm.ManagedVideoSearch.Results);
+        Assert.False(vm.ManagedVideoSearch.HasNoMatches);
+        Assert.Empty(vm.ClipVideoSearch.Results);
+    }
+
+    [Fact]
+    public async Task 同じ動画を書き換える一括処理は同時に始められずダウンロード中は保存先取り込みもできない()
+    {
+        // xUnit の同期コンテキストを捕まえるとキュー通知が後回しになるため、コンテキストなしで ViewModel を作る。
+        await Task.Run(async () =>
+        {
+            var tools = new ConsentToolManager();
+            tools.ForceInstalled();
+            var queue = new NoOpQueueService();
+            var videos = new NoOpVideoManagementService { Files = ["a.mp4"] };
+            var viewModel = CreateViewModel(tools, queue, videoManagement: videos);
+            await viewModel.InitializeCommand.ExecuteAsync(null);
+            await viewModel.LoadVideoManagementDirectoryCommand.ExecuteAsync("videos");
+            viewModel.VideoManagementOutputDirectory = Path.GetTempPath();
+            queue.Publish(QueueItem(DownloadQueueStatus.Completed));
+            Assert.True(viewModel.ReprocessCompletedVideosCommand.CanExecute(null));
+            Assert.True(viewModel.ProcessManagedVideosCommand.CanExecute(null));
+            Assert.True(viewModel.ImportFilesFromOutputDirectoryCommand.CanExecute(null));
+
+            var reprocessing = new TaskCompletionSource<int>();
+            queue.ReprocessTask = reprocessing.Task;
+            var reprocess = viewModel.ReprocessCompletedVideosCommand.ExecuteAsync(null);
+            Assert.False(viewModel.ProcessManagedVideosCommand.CanExecute(null));
+            reprocessing.SetResult(1);
+            await reprocess;
+            Assert.True(viewModel.ProcessManagedVideosCommand.CanExecute(null));
+
+            var processing = new TaskCompletionSource<VideoManagementProcessingResult>();
+            videos.ProcessTask = processing.Task;
+            var process = viewModel.ProcessManagedVideosCommand.ExecuteAsync(null);
+            Assert.False(viewModel.ReprocessCompletedVideosCommand.CanExecute(null));
+            processing.SetResult(new VideoManagementProcessingResult([]));
+            await process;
+            Assert.True(viewModel.ReprocessCompletedVideosCommand.CanExecute(null));
+
+            queue.Publish(QueueItem(DownloadQueueStatus.Completed), QueueItem(DownloadQueueStatus.Running));
+            Assert.False(viewModel.ImportFilesFromOutputDirectoryCommand.CanExecute(null));
+            queue.Publish(QueueItem(DownloadQueueStatus.Completed), QueueItem(DownloadQueueStatus.Paused));
+            Assert.True(viewModel.ImportFilesFromOutputDirectoryCommand.CanExecute(null));
+        });
+    }
+
+    private static DownloadQueueItem QueueItem(DownloadQueueStatus status) => new()
+    {
+        Id = Guid.NewGuid(),
+        Title = status.ToString(),
+        Options = new DownloadOptions { Url = "https://example.com/watch", OutputDirectory = "downloads" },
+        Status = status,
+    };
+
+    internal static MainViewModel CreateVideoListTestViewModel(params string[] files) =>
+        CreateViewModel(new ConsentToolManager(), videoManagement: new NoOpVideoManagementService { Files = files });
+
     private static MainViewModel CreateViewModel(
         ConsentToolManager tools,
         NoOpQueueService? queue = null,
-        InMemorySettingsStore? settingsStore = null) => new(
+        InMemorySettingsStore? settingsStore = null,
+        NoOpVideoManagementService? videoManagement = null) => new(
             tools,
             new NoOpYtdlpService(),
             new NoOpPreviewSourceService(),
             new NoOpPreviewAnalysisService(),
             queue ?? new NoOpQueueService(),
+            videoManagement ?? new NoOpVideoManagementService(),
             settingsStore ?? new InMemorySettingsStore(),
             NullLogger<MainViewModel>.Instance);
 
@@ -317,12 +428,35 @@ public class DependencyConsentTests
             CancellationToken ct = default) => throw new NotSupportedException();
     }
 
+    private sealed class NoOpVideoManagementService : IVideoManagementService
+    {
+        public IReadOnlyList<string> Files { get; set; } = [];
+        public IReadOnlyList<string> ProcessedPaths { get; private set; } = [];
+        public Task<VideoManagementProcessingResult>? ProcessTask { get; set; }
+
+        public IReadOnlyList<ManagedVideoFile> ScanDirectory(string directory) =>
+            Files.Select(path => new ManagedVideoFile(path, Path.GetFileName(path), 0)).ToArray();
+
+        public Task<VideoManagementProcessingResult> ProcessAsync(
+            IReadOnlyList<string> filePaths,
+            VideoManagementProcessingOptions options,
+            IProgress<VideoManagementProgress>? progress = null,
+            CancellationToken ct = default)
+        {
+            ProcessedPaths = filePaths;
+            return ProcessTask ?? Task.FromResult(new VideoManagementProcessingResult([]));
+        }
+    }
+
     private sealed class NoOpQueueService : IDownloadQueueService
     {
         public int LoadCallCount { get; private set; }
+        public Task<int>? ReprocessTask { get; set; }
         public event EventHandler<IReadOnlyList<DownloadQueueItem>>? ItemsChanged;
         public IReadOnlyList<DownloadQueueItem> Items => [];
         public int MaxConcurrentDownloads { get; set; } = 3;
+
+        public void Publish(params DownloadQueueItem[] items) => ItemsChanged?.Invoke(this, items);
 
         public Task LoadAsync(CancellationToken ct = default)
         {
@@ -333,11 +467,18 @@ public class DependencyConsentTests
 
         public Task<Guid> EnqueueAsync(string title, DownloadOptions options, CancellationToken ct = default) =>
             throw new NotSupportedException();
+        public Task<int> ImportCompletedFilesAsync(
+            string directory,
+            DownloadOptions options,
+            CancellationToken ct = default) => Task.FromResult(0);
         public Task PauseAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
         public Task ResumeAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
         public Task CancelAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
         public Task RetryAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
         public Task UpscaleCompletedToFhdAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<int> ReprocessCompletedVideosAsync(
+            bool excludeExtraMediaStreams = false,
+            CancellationToken ct = default) => ReprocessTask ?? Task.FromResult(0);
         public Task RemoveAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

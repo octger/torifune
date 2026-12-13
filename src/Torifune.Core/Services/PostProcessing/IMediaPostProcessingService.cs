@@ -1,5 +1,7 @@
 namespace Torifune.Core.Services.PostProcessing;
 
+using Torifune.Core.Services.Normalization;
+
 public sealed record MediaPostProcessingOptions(
     bool NormalizeAudio,
     bool UpscaleToFhd,
@@ -8,7 +10,9 @@ public sealed record MediaPostProcessingOptions(
     double TargetTruePeakDb,
     int AudioBitrateKbps = 192,
     double? NormalizeStartTimeSeconds = null,
-    double? NormalizeEndTimeSeconds = null);
+    double? NormalizeEndTimeSeconds = null,
+    AudioNormalizationMode NormalizationMode = AudioNormalizationMode.Standard,
+    bool ExcludeExtraMediaStreams = false);
 
 public sealed record MediaPostProcessingProgress(string Message, bool IsUpscaling);
 

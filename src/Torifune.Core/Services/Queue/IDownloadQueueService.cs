@@ -19,10 +19,19 @@ public interface IDownloadQueueService : IAsyncDisposable
     /// <summary>項目を末尾へ追加し、空きスロットがあれば実行を開始する。</summary>
     Task<Guid> EnqueueAsync(string title, DownloadOptions options, CancellationToken ct = default);
 
+    /// <summary>保存先直下の未登録メディアを完了済み項目として取り込む。</summary>
+    Task<int> ImportCompletedFilesAsync(
+        string directory,
+        DownloadOptions options,
+        CancellationToken ct = default);
+
     Task PauseAsync(Guid id, CancellationToken ct = default);
     Task ResumeAsync(Guid id, CancellationToken ct = default);
     Task CancelAsync(Guid id, CancellationToken ct = default);
     Task RetryAsync(Guid id, CancellationToken ct = default);
     Task UpscaleCompletedToFhdAsync(Guid id, CancellationToken ct = default);
+    Task<int> ReprocessCompletedVideosAsync(
+        bool excludeExtraMediaStreams = false,
+        CancellationToken ct = default);
     Task RemoveAsync(Guid id, CancellationToken ct = default);
 }
