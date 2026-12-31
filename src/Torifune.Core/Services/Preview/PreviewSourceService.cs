@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Torifune.Core.Models;
+using Torifune.Core.Services.PostProcessing;
 using Torifune.Core.Services.Tools;
 using Torifune.Core.Services.Ytdlp;
 
@@ -143,6 +144,13 @@ public sealed class PreviewSourceService : IPreviewSourceService
     private static string? ResolveExistingSource(string cacheDirectory) =>
         Directory
             .EnumerateFiles(cacheDirectory, "preview-source.*", SearchOption.TopDirectoryOnly)
+            .Where(path => !IsIncomplete(path))
             .OrderByDescending(File.GetLastWriteTimeUtc)
             .FirstOrDefault(File.Exists);
+
+    /// <summary>中断した取得が残したファイル(未完了・結合前)か。</summary>
+    private static bool IsIncomplete(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".part" or ".ytdl" ||
+        path.Contains(".part-Frag", StringComparison.OrdinalIgnoreCase) ||
+        MediaWorkFiles.IsWorkFile(path);
 }

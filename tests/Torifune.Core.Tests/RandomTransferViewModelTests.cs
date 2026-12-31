@@ -24,11 +24,16 @@ public sealed class RandomTransferViewModelTests
         Assert.Empty(vm.Entries);
         Assert.False(vm.StartTransferCommand.CanExecute(null));
         await vm.CreatePreviewCommand.ExecuteAsync(null);
+        Assert.False(vm.TransferStatus.IsVisible);
         await vm.StartTransferCommand.ExecuteAsync(null);
         Assert.True(File.Exists(Path.Combine(environment.Destination, "new.mp4")));
         Assert.False(vm.StartTransferCommand.CanExecute(null));
         Assert.False(vm.IsBusy);
         Assert.Contains("転送完了", vm.StatusMessage);
+        Assert.True(vm.TransferStatus.IsCompleted);
+        Assert.Equal((1, 1, 1d), (vm.TransferStatus.CompletedCount, vm.TransferStatus.TotalCount, vm.TransferStatus.OverallValue));
+        vm.ArtistCooldownText = "1";
+        Assert.False(vm.TransferStatus.IsVisible);
     }
 
     [Fact]

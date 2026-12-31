@@ -28,6 +28,11 @@ public static partial class TransferOrdering
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex MetadataSuffix();
 
+    // 区間ダウンロードで付く " (00.01.30-00.02.00)"。アーティスト名に含めない。
+    [GeneratedRegex(@"\s*\(\d{2,}(?:\.\d{2}){2}(?:\.\d{3})?-(?:\d{2,}(?:\.\d{2}){2}(?:\.\d{3})?|end)\)",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex SectionSuffix();
+
     [GeneratedRegex(@"\s*\[\d+\]\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex NumberSuffix();
 
@@ -37,6 +42,7 @@ public static partial class TransferOrdering
     public static HashSet<string> ArtistKeys(string sourcePath)
     {
         var stem = Path.GetFileNameWithoutExtension(DestinationName(sourcePath)).Normalize(NormalizationForm.FormKC);
+        stem = SectionSuffix().Replace(stem, "");
         var separators = TitleSeparator().Matches(stem);
         if (separators.Count == 0)
         {

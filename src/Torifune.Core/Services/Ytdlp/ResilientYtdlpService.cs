@@ -223,7 +223,7 @@ public sealed class ResilientYtdlpService : IYtdlpService
                 var meaningful = progress.State != _state ||
                                  progress.DownloadedBytes > _downloadedBytes ||
                                  progress.Percent > _percent ||
-                                 (progress.State == DownloadState.Normalizing &&
+                                 (progress.State is DownloadState.Normalizing or DownloadState.Upscaling &&
                                   !string.Equals(progress.Message, _message, StringComparison.Ordinal) &&
                                   !(progress.Message?.StartsWith("警告:", StringComparison.Ordinal) ?? false));
                 _state = progress.State;

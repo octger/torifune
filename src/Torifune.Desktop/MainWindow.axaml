@@ -759,8 +759,20 @@
                                        Classes="muted"
                                        TextTrimming="CharacterEllipsis" />
                         </Grid>
+                        <Grid ColumnDefinitions="Auto,8,*">
+                            <TextBlock Grid.Column="0" Text="Deno" FontWeight="SemiBold" />
+                            <TextBlock Grid.Column="2"
+                                       Text="{Binding DenoStatus}"
+                                       ToolTip.Tip="{Binding DenoStatus}"
+                                       Classes="muted"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Grid>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button Content="yt-dlp更新" Command="{Binding UpdateYtdlpCommand}" />
+                            <Button Content="Deno導入"
+                                    Command="{Binding ShowDenoSetupCommand}"
+                                    IsVisible="{Binding IsDenoMissing}"
+                                    ToolTip.Tip="YouTubeの動画形式をすべて取得するために使います。" />
                             <Button Content="デバッグコンソール" Click="OpenDebugConsole_Click" />
                         </StackPanel>
                     </StackPanel>
@@ -1003,42 +1015,52 @@
         </Border>
 
         <Border Grid.RowSpan="2" Background="{DynamicResource OverlayBackgroundBrush}" IsVisible="{Binding IsSettingUp}">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16" MaxWidth="480" Classes="card">
-                <TextBlock Classes="h1" Text="Torifune" HorizontalAlignment="Center" />
-                <TextBlock Classes="muted" Text="依存ツールのセットアップ" HorizontalAlignment="Center" />
-                <ProgressBar Value="{Binding SetupProgress}" Maximum="100" Height="6" />
-                <TextBlock Text="{Binding SetupMessage}" HorizontalAlignment="Center" TextWrapping="Wrap" />
-                <Button Content="ダウンロードを中止" HorizontalAlignment="Center" Command="{Binding AcceptDependencyDownloadCancelCommand}" />
-            </StackPanel>
+            <Border Classes="card" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="480">
+                <StackPanel Spacing="16">
+                    <TextBlock Classes="h1" Text="Torifune" HorizontalAlignment="Center" />
+                    <TextBlock Classes="muted" Text="依存ツールのセットアップ" HorizontalAlignment="Center" />
+                    <ProgressBar Value="{Binding SetupProgress}" Maximum="100" Height="6" />
+                    <TextBlock Text="{Binding SetupMessage}" HorizontalAlignment="Center" TextWrapping="Wrap" />
+                    <Button Content="ダウンロードを中止" HorizontalAlignment="Center" Command="{Binding AcceptDependencyDownloadCancelCommand}" />
+                </StackPanel>
+            </Border>
         </Border>
 
-        <ScrollViewer Grid.RowSpan="2" IsVisible="{Binding IsDependencyConsentRequired}">
-            <StackPanel Margin="48,32" Spacing="16" MaxWidth="760" HorizontalAlignment="Center" Classes="card">
-                <TextBlock Classes="h1" Text="依存ツールのダウンロード確認" />
-                <TextBlock Text="Torifune本体にはダウンロードエンジンを同梱していません。以下の未導入ツールが必要です。"
-                           TextWrapping="Wrap" />
-                <TextBlock Text="{Binding MissingDependenciesText}" FontWeight="SemiBold" FontSize="16" />
+        <Border Grid.RowSpan="2" Background="{DynamicResource OverlayBackgroundBrush}" IsVisible="{Binding IsDependencyConsentRequired}">
+            <ScrollViewer>
+                <Border Classes="card" Margin="48,32" MaxWidth="808" Padding="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <StackPanel Spacing="16">
+                        <TextBlock Classes="h1" Text="依存ツールのダウンロード確認" />
+                        <TextBlock Text="{Binding DependencyConsentIntroduction}"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding MissingDependenciesText}" FontWeight="SemiBold" FontSize="16" />
 
-                <Separator />
-                <TextBlock Text="yt-dlp" FontWeight="SemiBold" />
-                <TextBlock Text="用途: Web動画・音声の取得。取得元: https://github.com/yt-dlp/yt-dlp/releases/latest" TextWrapping="Wrap" />
-                <TextBlock Text="ライセンス: 本体はUnlicense。公式Windows実行ファイルにはGPLv3+の依存コードが含まれます。" TextWrapping="Wrap" Classes="muted" />
+                        <Separator />
+                        <TextBlock Text="yt-dlp" FontWeight="SemiBold" />
+                        <TextBlock Text="用途: Web動画・音声の取得。取得元: https://github.com/yt-dlp/yt-dlp/releases/latest" TextWrapping="Wrap" />
+                        <TextBlock Text="ライセンス: 本体はUnlicense。公式Windows実行ファイルにはGPLv3+の依存コードが含まれます。" TextWrapping="Wrap" Classes="muted" />
 
-                <TextBlock Text="FFmpeg / FFprobe" FontWeight="SemiBold" Margin="0,8,0,0" />
-                <TextBlock Text="用途: 映像・音声の結合、AAC変換、音声ノーマライズ。取得元: https://github.com/yt-dlp/FFmpeg-Builds/releases/latest" TextWrapping="Wrap" />
-                <TextBlock Text="ライセンス: 自動取得するGPLビルドにはGPLv3+が適用されます。Torifuneとは別プログラムとして保存・実行されます。"
-                           TextWrapping="Wrap" Classes="muted" />
+                        <TextBlock Text="FFmpeg / FFprobe" FontWeight="SemiBold" Margin="0,8,0,0" />
+                        <TextBlock Text="用途: 映像・音声の結合、AAC変換、音声ノーマライズ。取得元: https://github.com/yt-dlp/FFmpeg-Builds/releases/latest" TextWrapping="Wrap" />
+                        <TextBlock Text="ライセンス: 自動取得するGPLビルドにはGPLv3+が適用されます。Torifuneとは別プログラムとして保存・実行されます。"
+                                   TextWrapping="Wrap" Classes="muted" />
 
-                <CheckBox Content="上記の用途、取得元、ライセンスを確認し、ダウンロードに同意します"
-                          IsChecked="{Binding HasAcceptedDependencyTerms}"
-                          Margin="0,8,0,0" />
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button Content="同意してダウンロード" Classes="primary" Command="{Binding AcceptDependencyDownloadCommand}" />
-                    <Button Content="同意しない" Command="{Binding DeclineDependencyDownloadCommand}" />
-                </StackPanel>
-                <TextBlock Text="{Binding DependencyConsentMessage}" TextWrapping="Wrap" />
-            </StackPanel>
-        </ScrollViewer>
+                        <TextBlock Text="Deno" FontWeight="SemiBold" Margin="0,8,0,0" />
+                        <TextBlock Text="用途: yt-dlpがYouTubeの動画形式を取得するためのJavaScript実行。取得元: https://github.com/denoland/deno/releases/latest" TextWrapping="Wrap" />
+                        <TextBlock Text="ライセンス: MIT License。" TextWrapping="Wrap" Classes="muted" />
+
+                        <CheckBox Content="上記の用途、取得元、ライセンスを確認し、ダウンロードに同意します"
+                                  IsChecked="{Binding HasAcceptedDependencyTerms}"
+                                  Margin="0,8,0,0" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="同意してダウンロード" Classes="primary" Command="{Binding AcceptDependencyDownloadCommand}" />
+                            <Button Content="{Binding DependencyDeclineText}" Command="{Binding DeclineDependencyDownloadCommand}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding DependencyConsentMessage}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+            </ScrollViewer>
+        </Border>
 
         <Border Grid.Row="1"
                 Background="{DynamicResource SystemControlBackgroundListLowBrush}"

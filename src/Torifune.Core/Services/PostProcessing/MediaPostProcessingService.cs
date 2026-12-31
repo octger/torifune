@@ -12,9 +12,8 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
 {
     private const int TargetWidth = 1920;
     private const int TargetHeight = 1080;
-    private static readonly TimeSpan MinimumProcessingTimeout = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan DefaultProcessingTimeout = TimeSpan.FromMinutes(30);
-    private static readonly TimeSpan MaximumProcessingTimeout = TimeSpan.FromHours(2);
+    // 長い動画や低速なPCでも完走できるよう、総時間ではなく進捗が止まっている時間で打ち切る。
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromMinutes(10);
     private readonly IToolManager _tools;
     private readonly IAudioNormalizationService _audioNormalization;
     private readonly ILogger<MediaPostProcessingService> _logger;
@@ -64,7 +63,6 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
         }
 
         var media = await ProbeAsync(mediaPath, ct).ConfigureAwait(false);
-        var processingTimeout = ResolveProcessingTimeout(media.Duration);
         var needsUpscale = options.UpscaleToFhd &&
                            media.VideoWidth is { } width &&
                            media.VideoHeight is { } height &&
@@ -72,7 +70,8 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
 
         if (!needsUpscale)
         {
-            if (options.NormalizeAudio)
+            var normalized = false;
+            if (options.NormalizeAudio && media.HasAudio)
             {
                 var normalizationOptions = new AudioNormalizationOptions(
                     options.TargetLoudnessLufs,
@@ -84,7 +83,7 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
                     options.NormalizationMode);
                 var normalizationProgress = new InlineProgress<AudioNormalizationProgress>(value =>
                     progress?.Report(new MediaPostProcessingProgress(value.Message, IsUpscaling: false)));
-                await _audioNormalization
+                normalized = await _audioNormalization
                     .NormalizeAsync(mediaPath, normalizationOptions, normalizationProgress, ct)
                     .ConfigureAwait(false);
             }
@@ -94,14 +93,14 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
                 progress?.Report(new MediaPostProcessingProgress(
                     "追加メディアストリームを除外しています...",
                     IsUpscaling: false));
-                await RemuxPrimaryStreamsAsync(mediaPath, media.Duration, processingTimeout, ct)
+                await RemuxPrimaryStreamsAsync(mediaPath, media.Duration, ct)
                     .ConfigureAwait(false);
             }
 
             var finalMedia = await ProbeAsync(mediaPath, ct).ConfigureAwait(false);
             return new MediaPostProcessingResult(
                 mediaPath,
-                options.NormalizeAudio,
+                normalized,
                 WasUpscaled: false,
                 finalMedia.VideoWidth,
                 finalMedia.VideoHeight,
@@ -111,15 +110,16 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
                 finalMedia.AudioSampleRate);
         }
 
+        var normalizeAudio = options.NormalizeAudio && media.HasAudio;
         progress?.Report(new MediaPostProcessingProgress(
-            options.NormalizeAudio
+            normalizeAudio
                 ? "音量解析とFHD変換を準備しています..."
                 : "FHD変換を準備しています...",
             IsUpscaling: true));
 
         LoudnormMeasurement? measurement = null;
         AudioNormalizationOptions? normalization = null;
-        if (options.NormalizeAudio && media.HasAudio)
+        if (normalizeAudio)
         {
             normalization = new AudioNormalizationOptions(
                 options.TargetLoudnessLufs,
@@ -136,7 +136,9 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
                     "-af", AudioNormalizationService.BuildAnalysisFilter(normalization),
                     "-f", "null", "-",
                 ],
-                processingTimeout,
+                media.Duration,
+                percent => progress?.Report(new MediaPostProcessingProgress(
+                    $"FHD変換前に音量を解析中... {percent}%", IsUpscaling: true)),
                 ct).ConfigureAwait(false);
             if (analysis.ExitCode != 0)
             {
@@ -145,6 +147,13 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
             }
 
             measurement = LoudnormMeasurement.Parse(analysis.StandardError);
+            if (!measurement.IsMeasurable)
+            {
+                _logger.LogInformation("音量を測定できない（無音の）ため正規化を省略: {Path}", mediaPath);
+                normalizeAudio = false;
+                normalization = null;
+                measurement = null;
+            }
         }
 
         var outputPath = ResolveOutputPath(mediaPath);
@@ -152,9 +161,8 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
         var tempPath = BuildTempPath(outputPath);
         try
         {
-            progress?.Report(new MediaPostProcessingProgress(
-                options.NormalizeAudio ? "FHD変換と音声正規化を実行中..." : "FHD変換を実行中...",
-                IsUpscaling: true));
+            var conversionMessage = normalizeAudio ? "FHD変換と音声正規化を実行中..." : "FHD変換を実行中...";
+            progress?.Report(new MediaPostProcessingProgress(conversionMessage, IsUpscaling: true));
 
             var arguments = BuildConversionArguments(
                 mediaPath,
@@ -164,7 +172,12 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
                 measurement,
                 media.AudioSampleRate,
                 ShouldReencodeAudioForContainer(mediaPath, outputPath));
-            var conversion = await RunFfmpegAsync(arguments, processingTimeout, ct).ConfigureAwait(false);
+            var conversion = await RunFfmpegAsync(
+                arguments,
+                media.Duration,
+                percent => progress?.Report(new MediaPostProcessingProgress(
+                    $"{conversionMessage} {percent}%", IsUpscaling: true)),
+                ct).ConfigureAwait(false);
             if (conversion.ExitCode != 0 || !File.Exists(tempPath))
             {
                 throw new InvalidOperationException(
@@ -189,7 +202,7 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
             progress?.Report(new MediaPostProcessingProgress("FHD変換が完了しました。", IsUpscaling: true));
             return new MediaPostProcessingResult(
                 outputPath,
-                options.NormalizeAudio && media.HasAudio,
+                normalizeAudio,
                 WasUpscaled: true,
                 TargetWidth,
                 TargetHeight,
@@ -217,7 +230,6 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
     private async Task RemuxPrimaryStreamsAsync(
         string mediaPath,
         TimeSpan? inputDuration,
-        TimeSpan processingTimeout,
         CancellationToken ct)
     {
         var extension = Path.GetExtension(mediaPath);
@@ -234,7 +246,8 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
         {
             var remux = await RunFfmpegAsync(
                 BuildPrimaryStreamRemuxArguments(mediaPath, tempPath),
-                processingTimeout,
+                inputDuration,
+                onPercent: null,
                 ct).ConfigureAwait(false);
             if (remux.ExitCode != 0 || !File.Exists(tempPath))
             {
@@ -430,7 +443,8 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
 
     private async Task<ProcessResult> RunFfmpegAsync(
         IReadOnlyList<string> arguments,
-        TimeSpan timeout,
+        TimeSpan? duration,
+        Action<int>? onPercent,
         CancellationToken ct)
     {
         var psi = new ProcessStartInfo(_tools.FfmpegPath)
@@ -442,7 +456,7 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var argument in arguments)
+        foreach (var argument in (string[])["-progress", "pipe:1", .. arguments])
         {
             psi.ArgumentList.Add(argument);
         }
@@ -451,27 +465,65 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("FFmpeg の起動に失敗しました。");
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(timeout);
+        timeoutCts.CancelAfter(StallTimeout);
         try
         {
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            var progressTask = ReadProgressAsync(
+                process.StandardOutput,
+                duration,
+                () => timeoutCts.CancelAfter(StallTimeout),
+                onPercent,
+                timeoutCts.Token);
             var stderrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-            return new ProcessResult(
-                process.ExitCode,
-                await stdoutTask.ConfigureAwait(false),
-                await stderrTask.ConfigureAwait(false));
+            await progressTask.ConfigureAwait(false);
+            return new ProcessResult(process.ExitCode, await stderrTask.ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
             TryKill(process);
             throw new TimeoutException(
-                $"FHD後処理が想定時間（{timeout.TotalMinutes:0.0}分）を超えたため、FFmpegを終了しました。");
+                $"FFmpegの処理が{StallTimeout.TotalMinutes:0}分間進まなかったため終了しました。");
         }
         catch (OperationCanceledException)
         {
             TryKill(process);
             throw;
+        }
+    }
+
+    private static async Task ReadProgressAsync(
+        StreamReader reader,
+        TimeSpan? duration,
+        Action onAdvanced,
+        Action<int>? onPercent,
+        CancellationToken ct)
+    {
+        const string key = "out_time_us=";
+        long lastPosition = 0;
+        var lastPercent = -1;
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+        {
+            if (!line.StartsWith(key, StringComparison.Ordinal) ||
+                !long.TryParse(line.AsSpan(key.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var position) ||
+                position <= lastPosition)
+            {
+                continue;
+            }
+
+            lastPosition = position;
+            onAdvanced();
+            if (duration is not { TotalSeconds: > 0 } total)
+            {
+                continue;
+            }
+
+            var percent = (int)Math.Clamp(position / 1_000_000.0 / total.TotalSeconds * 100, 0, 100);
+            if (percent != lastPercent)
+            {
+                lastPercent = percent;
+                onPercent?.Invoke(percent);
+            }
         }
     }
 
@@ -532,24 +584,6 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
             ? TimeSpan.FromSeconds(seconds)
             : null;
 
-    private static TimeSpan ResolveProcessingTimeout(TimeSpan? duration)
-    {
-        if (duration is null)
-        {
-            return DefaultProcessingTimeout;
-        }
-
-        var doubledTicks = duration.Value.Ticks > TimeSpan.MaxValue.Ticks / 2
-            ? TimeSpan.MaxValue.Ticks
-            : duration.Value.Ticks * 2;
-        var doubled = TimeSpan.FromTicks(doubledTicks);
-        return doubled < MinimumProcessingTimeout
-            ? MinimumProcessingTimeout
-            : doubled > MaximumProcessingTimeout
-                ? MaximumProcessingTimeout
-                : doubled;
-    }
-
     private static bool ShouldReencodeAudioForContainer(string inputPath, string outputPath) =>
         !string.Equals(Path.GetExtension(inputPath), Path.GetExtension(outputPath), StringComparison.OrdinalIgnoreCase) &&
         Path.GetExtension(outputPath).Equals(".mp4", StringComparison.OrdinalIgnoreCase);
@@ -594,7 +628,7 @@ public sealed class MediaPostProcessingService : IMediaPostProcessingService
         int? AudioSampleRate,
         TimeSpan? Duration);
 
-    private sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
+    private sealed record ProcessResult(int ExitCode, string StandardError);
 
     private sealed class InlineProgress<T>(Action<T> callback) : IProgress<T>
     {

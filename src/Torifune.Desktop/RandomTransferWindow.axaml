@@ -4,10 +4,21 @@
         xmlns:transfer="using:Torifune.Core.Services.Transfer"
         x:Class="Torifune.Desktop.RandomTransferWindow"
         x:DataType="vm:RandomTransferViewModel"
-        Title="Torifune — ランダムSD転送"
+        Title="{Binding TransferStatus.TitlePrefix, StringFormat='{}{0}Torifune — ランダムSD転送'}"
         Icon="/Assets/torifune-icon.ico"
         Width="1060" Height="860" MinWidth="780" MinHeight="620"
         WindowStartupLocation="CenterOwner">
+  <Window.Styles>
+    <Style Selector="TextBlock.success">
+      <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+    </Style>
+    <Style Selector="TextBlock.warning">
+      <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />
+    </Style>
+    <Style Selector="TextBlock.error">
+      <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+    </Style>
+  </Window.Styles>
   <Grid Margin="20" RowDefinitions="Auto,*,Auto" RowSpacing="12">
     <StackPanel Spacing="6">
       <TextBlock Classes="h1" Text="ランダムSD転送" />
@@ -84,7 +95,39 @@
       </StackPanel>
     </ScrollViewer>
     <StackPanel Grid.Row="2" Spacing="8">
-      <ProgressBar Value="{Binding ProgressPercent}" Maximum="100" Height="6" IsIndeterminate="{Binding IsPreviewing}" />
+      <ProgressBar Value="{Binding ProgressPercent}" Maximum="100" Height="6" IsIndeterminate="{Binding IsPreviewing}"
+                   IsVisible="{Binding !TransferStatus.IsVisible}" />
+      <Border x:Name="TransferStatusPanel" Classes="card" IsVisible="{Binding TransferStatus.IsVisible}">
+        <StackPanel Spacing="6">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <TextBlock x:Name="TransferStateText" Text="{Binding TransferStatus.StateText}" FontWeight="SemiBold"
+                       TextTrimming="CharacterEllipsis"
+                       Classes.success="{Binding TransferStatus.IsCompleted}"
+                       Classes.warning="{Binding TransferStatus.IsCancelled}"
+                       Classes.error="{Binding TransferStatus.IsFailed}" />
+            <TextBlock x:Name="TransferCountText" Grid.Column="1" Text="{Binding TransferStatus.CountText}" />
+          </Grid>
+          <ProgressBar x:Name="TransferOverallProgress" Height="10" Minimum="0"
+                       Maximum="{Binding TransferStatus.TotalCount}" Value="{Binding TransferStatus.OverallValue}"
+                       ToolTip.Tip="転送予定ファイル数に対する完了数" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                IsVisible="{Binding TransferStatus.CurrentFileText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <TextBlock x:Name="CurrentTransferFileText" Text="{Binding TransferStatus.CurrentFileText}"
+                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding TransferStatus.CurrentDestination}" />
+            <TextBlock Grid.Column="1" Text="{Binding TransferStatus.CurrentFilePercentText}" Classes="muted" />
+          </Grid>
+          <ProgressBar x:Name="CurrentFileProgress" Height="4" Maximum="100"
+                       Value="{Binding TransferStatus.CurrentFilePercent}"
+                       IsVisible="{Binding TransferStatus.CurrentFileText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          <WrapPanel Orientation="Horizontal" ItemSpacing="16">
+            <TextBlock Classes="muted" Text="{Binding TransferStatus.ElapsedText}" />
+            <TextBlock x:Name="TransferRemainingText" Classes="muted" Text="{Binding TransferStatus.RemainingText}"
+                       IsVisible="{Binding TransferStatus.RemainingText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <TextBlock Classes="muted" Text="{Binding TransferStatus.BytesText}"
+                       IsVisible="{Binding TransferStatus.BytesText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
       <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" MaxHeight="90" />
       <StackPanel Orientation="Horizontal" Spacing="8">
         <Button x:Name="StartTransferButton" Content="このプレビューで転送開始" Classes="primary" Command="{Binding StartTransferCommand}" />

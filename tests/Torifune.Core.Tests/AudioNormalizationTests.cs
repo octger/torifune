@@ -80,6 +80,36 @@ public class AudioNormalizationTests
         Assert.Contains("alimiter=limit=0.98:level=false:attack=2:release=80", filter);
     }
 
+    [Theory]
+    [InlineData("-inf")]
+    [InlineData("inf")]
+    [InlineData("nan")]
+    public void LoudnormMeasurement_無音の測定値は失敗せず測定不能として扱う(string value)
+    {
+        var measurement = LoudnormMeasurement.Parse(
+            $$"""
+            {
+                "input_i" : "{{value}}",
+                "input_tp" : "{{value}}",
+                "input_lra" : "0.00",
+                "input_thresh" : "-70.00",
+                "target_offset" : "inf"
+            }
+            """);
+
+        Assert.False(measurement.IsMeasurable);
+    }
+
+    [Theory]
+    [InlineData(".webm", "libopus")]
+    [InlineData(".OGG", "libopus")]
+    [InlineData(".mp4", "aac")]
+    [InlineData(".mkv", "aac")]
+    public void 正規化後の音声形式は保存先コンテナに格納できるものを選ぶ(string extension, string encoder)
+    {
+        Assert.Equal(encoder, AudioNormalizationService.ResolveAudioEncoder(extension));
+    }
+
     [Fact]
     public void LoudnormMeasurement_JSONがなければ失敗する()
     {

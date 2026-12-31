@@ -103,10 +103,46 @@ public sealed class TransferPreview
 internal sealed record TransferPathSnapshot(
     string Path, bool IsDirectory, long Length, DateTime LastWriteTimeUtc);
 
+public enum TransferPhase
+{
+    Checking,
+    Deleting,
+    Transferring,
+}
+
 public sealed record TransferProgress(int CompletedCount, int TotalCount, double FilePercent, string Message)
 {
+    private static readonly TimeSpan MaximumEstimate = TimeSpan.FromDays(365);
+
     public double Percent => TotalCount == 0 ? 0
         : Math.Clamp((CompletedCount + FilePercent / 100) / TotalCount * 100, 0, 100);
+
+    public TransferPhase Phase { get; init; }
+
+    public TransferEntry? CurrentEntry { get; init; }
+
+    public long ProcessedBytes { get; init; }
+
+    public long TotalBytes { get; init; }
+
+    /// <summary>
+    /// 転送量で重み付けした進捗率。変換時の転送量は再生時間に比例する見積もりのため、処理時間の比率として扱える。
+    /// 転送量が不明な場合はファイル数ベースの <see cref="Percent"/> を返す。
+    /// </summary>
+    public double WeightedPercent => TotalBytes > 0
+        ? Math.Clamp((double)ProcessedBytes / TotalBytes * 100, 0, 100) : Percent;
+
+    /// <summary>経過時間と <see cref="WeightedPercent"/> から推定した残り時間。推定できない場合はnull。</summary>
+    public TimeSpan? EstimateRemaining(TimeSpan elapsed)
+    {
+        var percent = WeightedPercent;
+        if (elapsed <= TimeSpan.Zero || percent <= 0)
+        {
+            return null;
+        }
+        var seconds = elapsed.TotalSeconds * (100 - percent) / percent;
+        return seconds <= MaximumEstimate.TotalSeconds ? TimeSpan.FromSeconds(seconds) : null;
+    }
 }
 
 public sealed record TransferResult(int CopiedCount, int TranscodedCount, int SkippedCount, string ReportPath);
