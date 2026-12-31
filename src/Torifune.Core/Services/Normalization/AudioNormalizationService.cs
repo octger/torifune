@@ -24,7 +24,7 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
         _logger = logger;
     }
 
-    public async Task NormalizeAsync(
+    public async Task<bool> NormalizeAsync(
         string mediaPath,
         AudioNormalizationOptions options,
         IProgress<AudioNormalizationProgress>? progress = null,
@@ -69,6 +69,13 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
             throw new AudioNormalizationException($"音量解析結果を読み取れませんでした: {ex.Message}");
         }
 
+        if (!measurement.IsMeasurable)
+        {
+            _logger.LogInformation("音量を測定できない（無音の）ため正規化を省略: {Path}", mediaPath);
+            progress?.Report(new AudioNormalizationProgress("無音のため音声の正規化を省略しました"));
+            return false;
+        }
+
         progress?.Report(new AudioNormalizationProgress("音量を正規化中 (2/2)..."));
 
         var extension = Path.GetExtension(mediaPath);
@@ -82,7 +89,9 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
             Path.GetFileNameWithoutExtension(mediaPath) + ".torifune-normalizing" + extension);
 
         var inputSampleRate = await ProbeInputSampleRateAsync(mediaPath, ct).ConfigureAwait(false);
-        var outputSampleRate = ResolveOutputSampleRate(inputSampleRate);
+        var audioEncoder = ResolveAudioEncoder(extension);
+        // Opus は 44.1 kHz を扱えない。
+        var outputSampleRate = audioEncoder == "libopus" ? 48000 : ResolveOutputSampleRate(inputSampleRate);
 
         _logger.LogInformation(
             "Audio normalization sample-rate: input={InputSampleRate}, output={OutputSampleRate}",
@@ -99,7 +108,7 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
                 "-map_metadata", "0",
                 "-map_chapters", "0",
                 "-c", "copy",
-                "-c:a", "aac",
+                "-c:a", audioEncoder,
                 "-b:a", $"{options.AudioBitrateKbps}k",
                 "-ar", outputSampleRate.ToString(CultureInfo.InvariantCulture),
                 "-af", applyFilter,
@@ -125,6 +134,7 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
 
             File.Move(tempPath, mediaPath, overwrite: true);
             progress?.Report(new AudioNormalizationProgress("音声の正規化が完了しました"));
+            return true;
         }
         finally
         {
@@ -279,6 +289,10 @@ public sealed class AudioNormalizationService : IAudioNormalizationService
 
         return candidates.FirstOrDefault(File.Exists);
     }
+
+    /// <summary>WebM / Ogg 系のコンテナは AAC を格納できないため Opus を使う。</summary>
+    internal static string ResolveAudioEncoder(string extension) =>
+        extension.ToLowerInvariant() is ".webm" or ".ogv" or ".ogg" or ".opus" ? "libopus" : "aac";
 
     private static int ResolveOutputSampleRate(int? inputSampleRate)
     {

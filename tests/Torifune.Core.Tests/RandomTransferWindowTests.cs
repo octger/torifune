@@ -57,7 +57,10 @@ public sealed class RandomTransferWindowTests(DesktopTestApplication app)
             destination.Text = environment.Destination;
             Assert.Equal(environment.Destination, vm.DestinationDirectory);
             var start = window.FindControl<Button>("StartTransferButton")!;
+            var statusPanel = window.FindControl<Border>("TransferStatusPanel")!;
             Assert.False(start.IsEffectivelyEnabled);
+            Assert.False(statusPanel.IsVisible);
+            Assert.Equal("Torifune — ランダムSD転送", window.Title);
             await vm.CreatePreviewCommand.ExecuteAsync(null);
             Assert.Single(window.FindControl<ListBox>("TransferEntriesList")!.Items);
             Assert.True(start.IsEffectivelyEnabled);
@@ -70,9 +73,26 @@ public sealed class RandomTransferWindowTests(DesktopTestApplication app)
                 bitmap.Render(window);
                 bitmap.Save(snapshotPath, new PngBitmapEncoderOptions());
             }
+            List<string?> titles = [];
+            window.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == Window.TitleProperty)
+                {
+                    titles.Add(e.NewValue as string);
+                }
+            };
             await vm.StartTransferCommand.ExecuteAsync(null);
             Assert.False(start.IsEffectivelyEnabled);
             Assert.True(File.Exists(Path.Combine(environment.Destination, "sample - Artist.mp4")));
+            Assert.Contains("0% (0/1) — Torifune — ランダムSD転送", titles);
+            Assert.Equal("Torifune — ランダムSD転送", window.Title);
+            var overall = window.FindControl<ProgressBar>("TransferOverallProgress")!;
+            var state = window.FindControl<TextBlock>("TransferStateText")!;
+            Assert.True(statusPanel.IsVisible);
+            Assert.Equal((1d, 1d), (overall.Maximum, overall.Value));
+            Assert.Equal("転送完了", state.Text);
+            Assert.Contains("success", state.Classes);
+            Assert.Equal("1 / 1 ファイル完了（100.0%）・残り 0 ファイル", window.FindControl<TextBlock>("TransferCountText")!.Text);
             window.Close();
             await window.StopAndCloseAsync();
             Assert.False(window.IsVisible);

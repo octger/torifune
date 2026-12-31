@@ -35,6 +35,9 @@ public sealed record AppSettings
     /// <summary>yt-dlp の出力ファイル名テンプレート既定値。</summary>
     public string DefaultOutputTemplate { get; init; } = "%(title)s [%(id)s].%(ext)s";
 
+    /// <summary>YouTube 対応に使う Deno の導入を見送ったか。true なら起動時に確認しない。</summary>
+    public bool SkipDenoPrompt { get; init; }
+
     /// <summary>キューの既定並列数。</summary>
     public int MaxConcurrentDownloads { get; init; } = 3;
 

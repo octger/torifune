@@ -19,6 +19,8 @@ Torifune は、[yt-dlp](https://github.com/yt-dlp/yt-dlp) と [FFmpeg](https://f
   - 音声のみ: AAC
   - 一覧選択: 映像・音声フォーマットを個別指定
 - 開始・終了時刻を指定した区間ダウンロード
+  - 同じ動画の別区間を区別できるよう、`タイトル (00.01.30-00.02.00) [ID].mp4` のように区間をファイル名へ含めます
+  - 解析後に区間を変更しなければ、動画全体をダウンロードします。URLを変更すると区間は初期値へ戻ります
 - 保存先フォルダと出力ファイル名テンプレートの設定
 - 保存先設定の自動保存と、無効な保存先に対する既定Downloadsフォルダへの復帰
 
@@ -33,6 +35,7 @@ Torifune は、[yt-dlp](https://github.com/yt-dlp/yt-dlp) と [FFmpeg](https://f
 - yt-dlp / FFmpeg の無応答監視
   - ETAや処理対象時間を基準に停止を判定
   - 関連プロセスを終了して1回だけ自動再試行
+- 音声正規化やFHD変換だけが失敗した場合は、取得したファイルを残して完了とし、失敗の内容を項目に表示
 - **保存先から取り込む** で、保存先直下にある未登録の動画・音声を完了済みとして追加
   - ダウンロード中・後処理中は使えません（書き込み途中のファイルを取り込まないため）
   - `.part` / `.ytdl`、`名前.f137.mp4` のような yt-dlp のフォーマット別ファイル、`名前.temp.mp4`、名前に `.torifune-` を含む作業ファイルは対象外です
@@ -75,7 +78,8 @@ FFmpeg の `loudnorm` フィルターを使用した2パス音量正規化に対
 - 配信向け: `-16 LUFS / -1.5 dBTP / LRA 11`
 - 音楽向け: `-14 LUFS / -1.0 dBTP / LRA 9`
 - カスタム設定
-- AAC 192 kbps
+- AAC 192 kbps（WebM / Ogg はOpus 192 kbps、48 kHz）
+- 音声がない動画と無音の動画では正規化を省略
 - 出力サンプリング周波数を44.1 kHzまたは48 kHzに調整
 - 96 kHz以上の入力は48 kHzへ変換
 
@@ -89,6 +93,7 @@ FHD未満の動画を1920x1080へ変換できます。
 - アスペクト比を維持し、不足領域は黒帯で補完
 - H.264 / CRF 19 / `medium` プリセット
 - 音声正規化と同時に指定した場合は最終書き出しを統合
+- 変換の進捗率を表示し、10分間進まない場合だけ処理を打ち切り
 - 失敗・キャンセル時は元ファイルを保持
 - MP4 / M4V / MOV / MKV は元ファイルを置き換え、それ以外は `名前.fhd.mp4` を作成して元ファイルを削除します。`名前.fhd.mp4` が既にある場合は `.fhd-2.mp4` から連番にし、既存ファイルは上書きしません
 - カバー画像（埋め込みサムネイル）は映像として扱わないため、カバー画像だけの音声ファイルはアップスケールしません。「マルチストリームなし」を指定するとカバー画像も除外します
@@ -97,7 +102,9 @@ FHD未満の動画を1920x1080へ変換できます。
 
 ### 依存ツール管理と診断
 
-- yt-dlp / FFmpeg / FFprobe の導入状態確認
+- yt-dlp / FFmpeg / FFprobe / Deno の導入状態確認
+  - Denoは、yt-dlpがYouTubeの動画形式をすべて取得するために使うJavaScriptランタイムです。導入は任意で、`PATH` にあるDenoも利用できます
+  - 導入を見送った場合は、「コンテキスト」の **Deno導入** から後で導入できます
 - ユーザーの明示同意後に公式GitHub Releasesから取得
 - ダウンロードしたツールのSHA-256検証
 - yt-dlp更新機能
@@ -117,6 +124,7 @@ FHD未満の動画を1920x1080へ変換できます。
 - 255件以上の対象をルートと `001`、`002`…へ均等分散（255件なら128件・127件）
 - 上限: 合計9999ファイル、1ファイル2GiB、1フォルダ255ファイル、3000フォルダ、ルートを含め8階層
 - 書き込みなしのプレビュー、進捗、中止、シード・処理結果のレポート
+- 転送中の進捗パネル: 転送予定ファイル数に対する完了数のバー、処理中ファイルの進捗、経過時間・推定残り時間、転送量と平均速度（通常コピー時）
 - 新規ファイルがある場合だけ全消去して再配置するオプション（追加確認必須）
 - 任意のカーナビ互換MP4変換: 最大1280×720 / 30fps、H.264 / yuv420p、AAC-LC 192kbps / 44.1kHz / 2ch
 
@@ -128,6 +136,9 @@ FHD未満の動画を1920x1080へ変換できます。
 4. `プレビュー作成（書き込みなし）` を押し、転送・スキップ・削除予定、容量、シードを確認します。
 5. 全消去を伴う場合だけ、表示された転送先と削除対象を確認して許可のチェックを入れます。
 6. `このプレビューで転送開始` を押します。設定や対象ファイルを変更した場合は、プレビューを作成し直してください。
+7. 転送中はウィンドウ下部の進捗パネルで、`完了数 / 転送予定数` のバーと残りファイル数、処理中のファイル（コピー・変換の別と割合）、経過時間・推定残り時間を確認できます。通常コピーでは転送量と平均速度も表示します。ウィンドウタイトルにも `38% (4/12)` の形式で進捗を表示します。完了・中止・失敗は色付きの状態表示で示し、設定を変更するとパネルを閉じます。
+
+推定残り時間は転送開始から3秒経過後に、完了済み分と処理中ファイルの進み具合をファイルの見積もりサイズで重み付けして算出します。変換時の見積もりは最大ビットレートからの概算のため、実際の残り時間とずれることがあります。全消去中は削除の件数を表示し、削除にかかった時間は推定残り時間に含めません。
 
 > [!WARNING]
 > 全消去は転送先内の動画以外のファイル・サブフォルダも対象です。ルート直下の `System Volume Information` は保持し、集計・探索から除外します。
@@ -164,7 +175,7 @@ FHD未満の動画を1920x1080へ変換できます。
 
 1. Torifuneを起動します。
 2. 初回起動時に依存ツールの用途、取得元、ライセンスを確認します。
-3. 内容に同意すると、yt-dlpとFFmpeg / FFprobeが公式配布元から取得されます。
+3. 内容に同意すると、yt-dlp、FFmpeg / FFprobe、Denoのうち未導入のものが公式配布元から取得されます。
 4. 動画またはプレイリストのURLを入力し、`候補を解析` を押します。
 5. ダウンロード方式、取得範囲、保存先、音声正規化、FHD変換を設定します。
 6. `キューに追加` を押します。
@@ -178,7 +189,7 @@ FHD未満の動画を1920x1080へ変換できます。
 ### 必要なもの
 
 - Windows 10 / 11 x64
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- [.NET 11 SDK](https://dotnet.microsoft.com/download)（バージョンは `global.json` で指定。アプリは引き続き .NET 10 向けにビルドされます）
 - Git
 
 開発時点ではVisual Studio CodeまたはVisual Studioを利用できます。
@@ -203,7 +214,7 @@ dotnet run --project src/Torifune.Desktop/Torifune.Desktop.csproj -c Debug
 ```powershell
 dotnet restore Torifune.slnx --locked-mode
 dotnet build Torifune.slnx -c Release --no-restore /nr:false
-./scripts/publish.ps1 -Version 1.1.0
+./scripts/publish.ps1 -Version 1.2.0
 ```
 
 配布用スクリプトは `artifacts/release` にwin-x64自己完結型ZIPとSHA-256チェックサムを生成します。詳細は [リリース手順](docs/releasing.md) を参照してください。
@@ -273,7 +284,7 @@ graph LR
     Desktop["Torifune.Desktop<br>Avalonia UI / LibVLC"]
     ViewModels["Torifune.ViewModels<br>画面状態 / コマンド"]
     Core["Torifune.Core<br>キュー / 設定 / 後処理 / 外部ツール制御"]
-    Tools["yt-dlp / FFmpeg / FFprobe"]
+    Tools["yt-dlp / FFmpeg / FFprobe / Deno"]
 
     Desktop --> ViewModels
     Desktop --> Core
@@ -294,7 +305,7 @@ graph LR
 | --- | --- |
 | 設定 | `%APPDATA%\Torifune\settings.json` |
 | キュー | `%APPDATA%\Torifune\queue.json` |
-| yt-dlp / FFmpeg | `%LOCALAPPDATA%\Torifune\tools` |
+| yt-dlp / FFmpeg / Deno | `%LOCALAPPDATA%\Torifune\tools` |
 | プレビューキャッシュ | `%TEMP%\torifune-preview-cache` |
 | 波形・解析キャッシュ | `%TEMP%\torifune-preview-hist-cache` |
 
@@ -302,10 +313,11 @@ graph LR
 
 ## 外部ツールについて
 
-Torifuneはyt-dlpとFFmpegを同梱しません。初回起動時にユーザーが内容を確認して同意した場合のみ取得します。
+Torifuneはyt-dlp、FFmpeg、Denoを同梱しません。初回起動時にユーザーが内容を確認して同意した場合のみ取得します。
 
 - yt-dlp: <https://github.com/yt-dlp/yt-dlp/releases/latest>
 - FFmpeg builds: <https://github.com/yt-dlp/FFmpeg-Builds/releases/latest>
+- Deno: <https://github.com/denoland/deno/releases/latest>
 
 外部ツールとNuGetパッケージには、それぞれの配布元が定めるライセンスが適用されます。詳細は各プロジェクトのライセンスを確認してください。
 
@@ -337,4 +349,4 @@ IssueやPull Requestを送る前に [CONTRIBUTING.md](CONTRIBUTING.md) を確認
 
 Torifune本体は [MIT License](LICENSE) の下で公開されています。
 
-yt-dlp、FFmpeg、NuGetパッケージなどの外部ソフトウェアには、それぞれの配布元が定めるライセンスが適用されます。詳細は [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) を参照してください。
+yt-dlp、FFmpeg、Deno、NuGetパッケージなどの外部ソフトウェアには、それぞれの配布元が定めるライセンスが適用されます。詳細は [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) を参照してください。

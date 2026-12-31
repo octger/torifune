@@ -43,6 +43,27 @@ public sealed class ResilientYtdlpServiceTests
     }
 
     [Fact]
+    public async Task FHD変換の割合が進んでいる間は時間切れにしない()
+    {
+        var raw = new UpscalingYtdlpProcessService();
+        var service = new ResilientYtdlpService(
+            raw,
+            new YtdlpRecoveryOptions
+            {
+                MonitorInterval = TimeSpan.FromMilliseconds(20),
+                DefaultNormalizationTimeout = TimeSpan.FromMilliseconds(500),
+                MinimumNormalizationTimeout = TimeSpan.FromMilliseconds(500),
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+            },
+            NullLogger<ResilientYtdlpService>.Instance);
+
+        var result = await service.DownloadAsync(CreateOptions());
+
+        Assert.True(result.Success);
+        Assert.Equal(1, raw.DownloadAttempts);
+    }
+
+    [Fact]
     public async Task 利用者キャンセル時は自動再試行しない()
     {
         var raw = new StallingYtdlpProcessService(successfulAttempt: null);
@@ -130,6 +151,29 @@ public sealed class ResilientYtdlpServiceTests
                 CanceledAttempts++;
                 throw;
             }
+        }
+    }
+
+    private sealed class UpscalingYtdlpProcessService : IYtdlpProcessService
+    {
+        public int DownloadAttempts { get; private set; }
+
+        public Task<MediaInfo> FetchMediaInfoAsync(string url, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public async Task<DownloadResult> DownloadAsync(
+            DownloadOptions options,
+            IProgress<DownloadProgress>? progress = null,
+            CancellationToken ct = default)
+        {
+            DownloadAttempts++;
+            for (var percent = 0; percent < 30; percent++)
+            {
+                progress?.Report(new DownloadProgress(
+                    DownloadState.Upscaling, null, null, null, null, null, $"FHD変換を実行中... {percent}%"));
+                await Task.Delay(50, ct);
+            }
+            return new DownloadResult(true, "movie.mp4", null);
         }
     }
 

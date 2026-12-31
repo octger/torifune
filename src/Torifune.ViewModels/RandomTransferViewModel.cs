@@ -87,6 +87,8 @@ public partial class RandomTransferViewModel(
     public IReadOnlyList<string> VideoProfiles { get; } = ["baseline", "main", "high"];
     public IReadOnlyList<string> VideoLevels { get; } = ["3.1", "4.0", "4.1"];
 
+    public TransferStatusViewModel TransferStatus { get; } = new();
+
     public async Task InitializeAsync(string defaultSource)
     {
         IsBusy = true;
@@ -139,6 +141,7 @@ public partial class RandomTransferViewModel(
         Summary = "";
         RequiresResetConfirmation = false;
         ConfirmReset = false;
+        TransferStatus.Reset();
         StartTransferCommand.NotifyCanExecuteChanged();
     }
 
@@ -228,22 +231,30 @@ public partial class RandomTransferViewModel(
         var preview = _preview ?? throw new InvalidOperationException("プレビューを作成してください。");
         IsBusy = true;
         ProgressPercent = 0;
+        TransferStatus.Start(preview.TransferCount, preview.RequiredBytes, preview.Options.Transcode);
+        var ticker = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        var ticking = TickTransferStatusAsync(ticker);
         try
         {
             var result = await service.ExecuteAsync(preview, ConfirmReset, CreateProgress(), ct);
             ProgressPercent = 100;
+            TransferStatus.Complete(result.CopiedCount + result.TranscodedCount);
             StatusMessage = $"転送完了: コピー {result.CopiedCount} / MP4変換 {result.TranscodedCount} / スキップ {result.SkippedCount}";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            TransferStatus.Cancel();
             StatusMessage = "転送を中止しました。完了済みのファイルは保持されます。削除済みデータは復元されません。";
         }
         catch (Exception ex)
         {
+            TransferStatus.Fail();
             ShowError("転送（完了済みファイルは保持されます）", ex);
         }
         finally
         {
+            ticker.Dispose();
+            await ticking;
             ReportPath = service.LastReportPath ?? ReportPath;
             _preview = null;
             ConfirmReset = false;
@@ -258,8 +269,17 @@ public partial class RandomTransferViewModel(
         {
             ProgressPercent = value.Percent;
             StatusMessage = value.Message;
+            TransferStatus.Report(value);
         }
     });
+
+    private async Task TickTransferStatusAsync(PeriodicTimer ticker)
+    {
+        while (await ticker.WaitForNextTickAsync())
+        {
+            TransferStatus.Tick();
+        }
+    }
 
     private bool CanOpenReport() => File.Exists(ReportPath);
 

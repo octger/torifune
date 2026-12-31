@@ -16,7 +16,8 @@ public sealed class DebugConsoleLogStore : INotifyPropertyChanged
         @"https?://[^\s,]+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex WindowsUserPathPattern = new(
-        @"(?<prefix>[A-Za-z]:\\Users\\)[^\\\s]+",
+        // 空白を含むユーザー名は、次の区切りまでをまとめて隠す。
+        @"(?<prefix>[A-Za-z]:\\Users\\)(?:[^\\/:*?""<>|\r\n]+(?=\\)|[^\\\s]+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex UnixUserPathPattern = new(
         @"(?<prefix>/(?:home|Users)/)[^/\s]+",

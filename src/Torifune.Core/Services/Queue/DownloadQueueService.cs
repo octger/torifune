@@ -35,6 +35,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
     private readonly Dictionary<Guid, CancellationTokenSource> _running = [];
     private readonly Dictionary<Guid, Task> _runningTasks = [];
     private int _maxConcurrentDownloads = 3;
+    private bool _ownsQueueFile;
     private bool _disposed;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -115,12 +116,14 @@ public sealed class DownloadQueueService : IDownloadQueueService
         {
             _items.Clear();
             _items.AddRange(loaded.Select(RestoreLoadedItem));
+            _ownsQueueFile = true;
         }
 
         _logger.LogInformation("Queue loaded: count={Count}, path={Path}", _items.Count, _queueFilePath);
 
         PublishItems();
-        await SaveAsync(ct).ConfigureAwait(false);
+        // 書き戻しに失敗しても、読み込めたキューは使えるので起動を止めない。
+        await SaveSafelyAsync().ConfigureAwait(false);
         StartQueuedItems();
     }
 
@@ -141,6 +144,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
         lock (_sync)
         {
             _items.Add(item);
+            _ownsQueueFile = true;
         }
 
         _logger.LogInformation(
@@ -223,6 +227,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
                     CompletedAt = completedAt,
                 };
                 _items.Add(item);
+                _ownsQueueFile = true;
                 imported.Add(item);
             }
         }
@@ -276,9 +281,9 @@ public sealed class DownloadQueueService : IDownloadQueueService
 
         _logger.LogInformation("Queue pause requested: id={Id}", id);
 
+        CancelRunning(running);
         PublishItems();
         await SaveAsync(ct).ConfigureAwait(false);
-        running?.Cancel();
         StartQueuedItems();
     }
 
@@ -328,9 +333,9 @@ public sealed class DownloadQueueService : IDownloadQueueService
 
         _logger.LogInformation("Queue cancel requested: id={Id}", id);
 
+        CancelRunning(running);
         PublishItems();
         await SaveAsync(ct).ConfigureAwait(false);
-        running?.Cancel();
         StartQueuedItems();
     }
 
@@ -340,7 +345,10 @@ public sealed class DownloadQueueService : IDownloadQueueService
         lock (_sync)
         {
             var index = FindIndex(id);
-            if (index >= 0 && _items[index].Status is DownloadQueueStatus.Failed or DownloadQueueStatus.Canceled)
+            // 完了済み項目の後処理は、中止が済むと完了へ戻る。再ダウンロードはしない。
+            if (index >= 0 &&
+                !_items[index].IsManualPostProcessing &&
+                _items[index].Status is DownloadQueueStatus.Failed or DownloadQueueStatus.Canceled)
             {
                 var item = _items[index];
                 _items[index] = item with
@@ -404,7 +412,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
 
         _logger.LogInformation("Queue remove requested: id={Id}", id);
 
-        running?.Cancel();
+        CancelRunning(running);
         PublishItems();
         await SaveAsync(ct).ConfigureAwait(false);
         StartQueuedItems();
@@ -480,6 +488,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
 
             var item = _items[index];
             if (item.Status != DownloadQueueStatus.Completed ||
+                _running.ContainsKey(id) ||
                 string.IsNullOrWhiteSpace(item.OutputPath) ||
                 !File.Exists(item.OutputPath) ||
                 (normalizeAudio && item.Options.AudioOnly))
@@ -661,7 +670,7 @@ public sealed class DownloadQueueService : IDownloadQueueService
         lock (_sync)
         {
             var index = FindIndex(id);
-            if (index < 0 || _items[index].Status != requiredStatus)
+            if (index < 0 || _items[index].Status != requiredStatus || _items[index].IsManualPostProcessing)
             {
                 return false;
             }
@@ -692,7 +701,9 @@ public sealed class DownloadQueueService : IDownloadQueueService
 
             while (_running.Count < _maxConcurrentDownloads)
             {
-                var index = _items.FindIndex(item => item.Status == DownloadQueueStatus.Queued);
+                // 中止直後に再試行された項目は、前の処理が終わってから開始する。
+                var index = _items.FindIndex(item =>
+                    item.Status == DownloadQueueStatus.Queued && !_running.ContainsKey(item.Id));
                 if (index < 0)
                 {
                     break;
@@ -760,7 +771,9 @@ public sealed class DownloadQueueService : IDownloadQueueService
             lock (_sync)
             {
                 var index = FindIndex(id);
-                if (index < 0 || _items[index].Status is DownloadQueueStatus.Paused or DownloadQueueStatus.Canceled)
+                // Queued は、停止を待つ間に再開・再試行されたことを示す。
+                if (index < 0 || _items[index].Status is
+                        DownloadQueueStatus.Paused or DownloadQueueStatus.Canceled or DownloadQueueStatus.Queued)
                 {
                     return;
                 }
@@ -844,7 +857,8 @@ public sealed class DownloadQueueService : IDownloadQueueService
         lock (_sync)
         {
             var index = FindIndex(id);
-            if (index < 0 || _items[index].Status is DownloadQueueStatus.Paused or DownloadQueueStatus.Canceled)
+            if (index < 0 || _items[index].Status is
+                    DownloadQueueStatus.Paused or DownloadQueueStatus.Canceled or DownloadQueueStatus.Queued)
             {
                 return;
             }
@@ -889,6 +903,18 @@ public sealed class DownloadQueueService : IDownloadQueueService
                 progress.Message);
         }
         PublishItems();
+    }
+
+    private static void CancelRunning(CancellationTokenSource? running)
+    {
+        try
+        {
+            running?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 中止を要求する直前に処理が終わっていた。
+        }
     }
 
     private int FindIndex(Guid id) => _items.FindIndex(item => item.Id == id);
@@ -1007,7 +1033,11 @@ public sealed class DownloadQueueService : IDownloadQueueService
             // 終了時キャンセル
         }
 
-        await SaveSafelyAsync().ConfigureAwait(false);
+        // 読み込み前に終了した場合、空のキューで保存済みのファイルを上書きしない。
+        if (_ownsQueueFile)
+        {
+            await SaveSafelyAsync().ConfigureAwait(false);
+        }
         _saveGate.Dispose();
     }
 

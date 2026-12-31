@@ -102,11 +102,16 @@ public sealed class RandomTransferServiceTests
         Assert.DoesNotContain(preserved, plan.DeletionPaths);
         await Assert.ThrowsAsync<InvalidOperationException>(() => environment.Service.ExecuteAsync(plan));
         Assert.True(File.Exists(unrelated));
-        var result = await environment.Service.ExecuteAsync(plan, confirmReset: true);
+        List<TransferProgress> reports = [];
+        var result = await environment.Service.ExecuteAsync(plan, confirmReset: true, new InlineProgress(reports.Add));
         Assert.Equal(2, result.CopiedCount);
         Assert.False(File.Exists(unrelated));
         Assert.Equal("system", await File.ReadAllTextAsync(preserved));
         Assert.True(File.Exists(old));
+        var deletions = reports.TakeWhile(value => value.Phase == TransferPhase.Deleting).ToList();
+        Assert.Equal(plan.DeletionPaths.Count, deletions.Count);
+        Assert.EndsWith($"({deletions.Count} / {deletions.Count})", deletions[^1].Message);
+        Assert.All(reports.Skip(deletions.Count), value => Assert.Equal(TransferPhase.Transferring, value.Phase));
     }
 
     [Theory]
@@ -270,6 +275,52 @@ public sealed class RandomTransferServiceTests
             environment.DestinationFile("001");
         }
         await Assert.ThrowsAsync<IOException>(() => environment.Service.PreviewAsync(environment.Options));
+    }
+
+    [Fact]
+    public async Task 転送進捗は予定件数と処理中の項目と転送量を計画順に通知する()
+    {
+        await using var environment = new TransferTestEnvironment();
+        environment.SourceFile("a.mp4", new string('a', 300 * 1024));
+        environment.SourceFile("b.mp4", "same");
+        environment.SourceFile("c.mp4", "c");
+        environment.DestinationFile("b.mp4", "same");
+        var plan = await environment.Service.PreviewAsync(environment.Options);
+        var transfers = plan.Entries.Where(entry => entry.WillTransfer).ToList();
+        Assert.Equal((2, 1), (plan.TransferCount, plan.SkipCount));
+        Assert.Equal(transfers.Sum(entry => entry.Source.Length), plan.RequiredBytes);
+
+        List<TransferProgress> reports = [];
+        await environment.Service.ExecuteAsync(plan, progress: new InlineProgress(reports.Add));
+        Assert.All(reports, value =>
+        {
+            Assert.Equal(TransferPhase.Transferring, value.Phase);
+            Assert.Equal((2, plan.RequiredBytes), (value.TotalCount, value.TotalBytes));
+        });
+        Assert.Equal(reports.Select(value => value.ProcessedBytes).Order(), reports.Select(value => value.ProcessedBytes));
+        Assert.Equal(transfers, reports.Select(value => value.CurrentEntry).OfType<TransferEntry>().Distinct());
+        var last = reports[^1];
+        Assert.Equal((2, plan.RequiredBytes, 100d), (last.CompletedCount, last.ProcessedBytes, last.WeightedPercent));
+        Assert.Null(last.CurrentEntry);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, 10, null)]
+    [InlineData(1, 25, 100, 0, null)]
+    [InlineData(1, 80, 100, 10, 2.5)]
+    [InlineData(1, 0, 0, 10, 30d)]
+    [InlineData(0, 1, 1_000_000_000_000, 10, null)]
+    [InlineData(4, 100, 100, 10, 0d)]
+    public void 残り時間は転送量で重み付けして推定する(
+        int completed, long processedBytes, long totalBytes, int elapsedSeconds, double? expectedSeconds)
+    {
+        var progress = new TransferProgress(completed, 4, 0, "")
+        {
+            Phase = TransferPhase.Transferring,
+            ProcessedBytes = processedBytes,
+            TotalBytes = totalBytes,
+        };
+        Assert.Equal(expectedSeconds, progress.EstimateRemaining(TimeSpan.FromSeconds(elapsedSeconds))?.TotalSeconds);
     }
 
     [Fact]
