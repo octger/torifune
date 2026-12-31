@@ -141,3 +141,15 @@ public sealed class FfmpegFactAttribute : FactAttribute
         }
     }
 }
+
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class FfmpegTheoryAttribute : TheoryAttribute
+{
+    public FfmpegTheoryAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TORIFUNE_TEST_FFMPEG_DIRECTORY")))
+        {
+            Skip = "実FFmpeg検証にはTORIFUNE_TEST_FFMPEG_DIRECTORYを指定してください。";
+        }
+    }
+}

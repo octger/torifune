@@ -32,6 +32,58 @@ public sealed class MediaPostProcessingServiceTests
         Assert.Equal([source], Directory.GetFiles(env.Source));
     }
 
+    [FfmpegTheory]
+    [InlineData("vp9.webm", "sine=duration=2", "libvpx-vp9", "libopus", true)]
+    [InlineData("h264.mp4", "sine=duration=2", "libx264", "aac", true)]
+    [InlineData("silent.mp4", "anullsrc=r=48000:cl=stereo", "libx264", "aac", false)]
+    [InlineData("no-audio.mp4", null, "libx264", null, false)]
+    public async Task 正規化できない音声でも動画は成功として残す(
+        string name, string? audioInput, string videoCodec, string? audioCodec, bool normalized)
+    {
+        await using var env = new TransferTestEnvironment(Environment.GetEnvironmentVariable("TORIFUNE_TEST_FFMPEG_DIRECTORY"));
+        var source = await CreateMediaAsync(env, name, "1920x1080", audioInput, videoCodec, audioCodec);
+
+        var result = await CreateService(env).ProcessAsync(
+            source, new MediaPostProcessingOptions(true, false, -14, 9, -1));
+
+        Assert.Equal(normalized, result.WasNormalized);
+        Assert.Equal(source, result.OutputPath);
+        Assert.Equal(audioInput is null ? ["video"] : ["video", "audio"], await ProbeStreamTypesAsync(env, source));
+        Assert.Equal([source], Directory.GetFiles(env.Source));
+    }
+
+    [FfmpegTheory]
+    [InlineData("tone.mp4", "sine=duration=2", true)]
+    [InlineData("silent.mp4", "anullsrc=r=48000:cl=stereo", false)]
+    public async Task FHD変換は割合を通知し無音なら正規化だけを省略する(string name, string audioInput, bool normalized)
+    {
+        await using var env = new TransferTestEnvironment(Environment.GetEnvironmentVariable("TORIFUNE_TEST_FFMPEG_DIRECTORY"));
+        var source = await CreateMediaAsync(env, name, "320x180", audioInput, "libx264", "aac");
+        var messages = new List<string>();
+
+        var result = await CreateService(env).ProcessAsync(
+            source,
+            new MediaPostProcessingOptions(true, true, -14, 9, -1),
+            new InlineProgress<MediaPostProcessingProgress>(value => messages.Add(value.Message)));
+
+        Assert.True(result.WasUpscaled);
+        Assert.Equal(normalized, result.WasNormalized);
+        Assert.Contains(messages, message => message.StartsWith("FHD変換", StringComparison.Ordinal) && message.EndsWith('%'));
+        Assert.Equal(["video", "audio"], await ProbeStreamTypesAsync(env, result.OutputPath));
+    }
+
+    private static async Task<string> CreateMediaAsync(
+        TransferTestEnvironment env, string name, string size, string? audioInput, string videoCodec, string? audioCodec)
+    {
+        var path = Path.Combine(env.Source, name);
+        string[] audioArguments = audioInput is null ? [] : ["-f", "lavfi", "-i", audioInput];
+        string[] codecArguments = audioCodec is null ? [] : ["-c:a", audioCodec];
+        await RunAsync(env.FfmpegPath, ["-loglevel", "error", "-nostdin", "-n",
+            "-f", "lavfi", "-i", $"testsrc2=s={size}:r=5:d=2", .. audioArguments, "-t", "2",
+            "-c:v", videoCodec, "-pix_fmt", "yuv420p", .. codecArguments, path]);
+        return path;
+    }
+
     [FfmpegFact]
     public async Task カバー画像しかない動画はFHD変換せずマルチストリームなしで画像を外す()
     {

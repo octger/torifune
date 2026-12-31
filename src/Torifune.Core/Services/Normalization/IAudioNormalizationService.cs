@@ -29,7 +29,8 @@ public interface IAudioNormalizationService
     /// <summary>
     /// 2パス EBU R128 正規化を適用する。映像はコピーし、成功時のみ元ファイルを置換する。
     /// </summary>
-    Task NormalizeAsync(
+    /// <returns>正規化した場合は true。無音で音量を測定できず、元ファイルを変更しなかった場合は false。</returns>
+    Task<bool> NormalizeAsync(
         string mediaPath,
         AudioNormalizationOptions options,
         IProgress<AudioNormalizationProgress>? progress = null,

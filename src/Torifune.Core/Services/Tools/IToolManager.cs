@@ -5,6 +5,9 @@ public enum ToolKind
 {
     Ytdlp,
     Ffmpeg,
+
+    /// <summary>yt-dlp が YouTube の形式取得に使う JavaScript ランタイム。なくても他の機能は動く。</summary>
+    Deno,
 }
 
 /// <summary>ツールのインストール状態。</summary>
@@ -21,7 +24,7 @@ public sealed record ToolDownloadConsent(bool Accepted, DateTimeOffset AcceptedA
     public static ToolDownloadConsent GrantedNow() => new(true, DateTimeOffset.UtcNow);
 }
 
-/// <summary>yt-dlp / ffmpeg の配置・取得・更新を担う。</summary>
+/// <summary>yt-dlp / ffmpeg / Deno の配置・取得・更新を担う。</summary>
 public interface IToolManager
 {
     /// <summary>yt-dlp 実行ファイルのフルパス(存在保証はしない)。</summary>
@@ -33,7 +36,10 @@ public interface IToolManager
     /// <summary>ffmpeg/ffprobe が置かれたディレクトリ(yt-dlp の --ffmpeg-location に渡す)。</summary>
     string FfmpegDirectory { get; }
 
-    /// <summary>両ツールの現在の状態を返す。</summary>
+    /// <summary>Torifune が導入した Deno のフルパス。未導入なら null(yt-dlp は PATH 上の Deno を探す)。</summary>
+    string? DenoPath => null;
+
+    /// <summary>各ツールの現在の状態を返す。起動できないファイルは未導入として扱う。</summary>
     Task<IReadOnlyList<ToolStatus>> GetStatusAsync(CancellationToken ct = default);
 
     /// <summary>明示同意を検証した上で、未導入のツールをダウンロードする。</summary>

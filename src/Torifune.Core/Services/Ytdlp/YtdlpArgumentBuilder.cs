@@ -1,3 +1,4 @@
+using System.Globalization;
 using Torifune.Core.Models;
 
 namespace Torifune.Core.Services.Ytdlp;
@@ -29,22 +30,27 @@ public static class YtdlpArgumentBuilder
     ];
 
     /// <summary>メタデータ取得用の引数を構築する。</summary>
-    public static List<string> BuildFetchInfoArgs(string url)
+    public static List<string> BuildFetchInfoArgs(string url, string? denoPath = null)
     {
         var args = new List<string>(BaseArgs)
         {
             "--skip-download",
             "--flat-playlist",   // プレイリストは軽量取得(単一動画には影響しない)
             "--dump-single-json",
-            "--",
-            url,
         };
+        AddJsRuntime(args, denoPath);
+        args.Add("--");
+        args.Add(url);
         return args;
     }
 
     /// <summary>ダウンロード実行用の引数を構築する。</summary>
-    public static List<string> BuildDownloadArgs(DownloadOptions options, string ffmpegDirectory)
+    public static List<string> BuildDownloadArgs(
+        DownloadOptions options,
+        string ffmpegDirectory,
+        string? denoPath = null)
     {
+        var hasSection = options.StartTimeSeconds is not null || options.EndTimeSeconds is not null;
         var args = new List<string>(BaseArgs)
         {
             "--no-playlist",     // P2: 単一動画のみ(プレイリストは P4)
@@ -56,8 +62,11 @@ public static class YtdlpArgumentBuilder
             "--no-simulate",
             "--ffmpeg-location", ffmpegDirectory,
             "-P", options.OutputDirectory,
-            "-o", options.OutputTemplate,
+            "-o", hasSection
+                ? AddSectionToTemplate(options.OutputTemplate, options.StartTimeSeconds, options.EndTimeSeconds)
+                : options.OutputTemplate,
         };
+        AddJsRuntime(args, denoPath);
 
         if (options.AudioOnly)
         {
@@ -81,17 +90,16 @@ public static class YtdlpArgumentBuilder
             args.Add(options.FormatSort);
         }
 
-        if (options.StartTimeSeconds is not null || options.EndTimeSeconds is not null)
+        if (hasSection)
         {
-            var start = options.StartTimeSeconds is not null
-                ? options.StartTimeSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : "0";
-            var end = options.EndTimeSeconds is not null
-                ? options.EndTimeSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : "";
+            var start = (options.StartTimeSeconds ?? 0).ToString(CultureInfo.InvariantCulture);
+            var end = options.EndTimeSeconds?.ToString(CultureInfo.InvariantCulture) ?? "inf";
 
             args.Add("--download-sections");
-            args.Add(end.Length > 0 ? $"*{start}-{end}" : $"*{start}-inf");
+            args.Add($"*{start}-{end}");
+            // 区間取得は yt-dlp が FFmpeg に任せるため進捗行が出ない。FFmpeg 自身の進捗を stdout に出させる。
+            args.Add("--downloader-args");
+            args.Add("ffmpeg:-nostats -progress pipe:1");
         }
 
         if (!string.IsNullOrWhiteSpace(options.RemuxTo))
@@ -109,5 +117,48 @@ public static class YtdlpArgumentBuilder
         args.Add("--");
         args.Add(options.Url);
         return args;
+    }
+
+    /// <summary>
+    /// 同じ動画の別区間が同名になると、yt-dlp は既存ファイルを取得済みとみなして何もしない。
+    /// 区間をファイル名に含めて区別する。末尾の [ID] を使う処理があるため、既定の ID 表記より前に入れる。
+    /// </summary>
+    internal static string AddSectionToTemplate(string template, double? startSeconds, double? endSeconds)
+    {
+        if (template.Contains("%(section_", StringComparison.Ordinal))
+        {
+            return template;
+        }
+
+        var end = endSeconds is { } value ? FormatSectionTime(value) : "end";
+        var section = $" ({FormatSectionTime(startSeconds ?? 0)}-{end})";
+        foreach (var suffix in new[] { " [%(id)s].%(ext)s", ".%(ext)s" })
+        {
+            if (template.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                return template[..^suffix.Length] + section + suffix;
+            }
+        }
+        return template + section;
+    }
+
+    private static string FormatSectionTime(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(seconds);
+        var text = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{(int)time.TotalHours:D2}.{time.Minutes:D2}.{time.Seconds:D2}");
+        return time.Milliseconds == 0
+            ? text
+            : text + string.Create(CultureInfo.InvariantCulture, $".{time.Milliseconds:D3}");
+    }
+
+    private static void AddJsRuntime(List<string> args, string? denoPath)
+    {
+        if (!string.IsNullOrWhiteSpace(denoPath))
+        {
+            args.Add("--js-runtimes");
+            args.Add("deno:" + denoPath);
+        }
     }
 }

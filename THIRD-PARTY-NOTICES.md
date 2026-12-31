@@ -26,9 +26,10 @@ LibVLC is distributed as separate native libraries and is dynamically linked by 
 
 ## Downloaded external tools
 
-Torifune does not include yt-dlp or FFmpeg in its release package. After the user reviews and accepts the dependency notice, Torifune downloads these tools from their official release locations and verifies their SHA-256 checksums.
+Torifune does not include yt-dlp, FFmpeg, or Deno in its release package. After the user reviews and accepts the dependency notice, Torifune downloads these tools from their official release locations and verifies their SHA-256 checksums.
 
 - yt-dlp: <https://github.com/yt-dlp/yt-dlp> (Unlicense; official Windows builds may include GPL-licensed dependencies)
 - FFmpeg builds for yt-dlp: <https://github.com/yt-dlp/FFmpeg-Builds> (the selected build is GPLv3-or-later)
+- Deno (optional JavaScript runtime used by yt-dlp): <https://github.com/denoland/deno> (MIT License)
 
 Users should review the license information distributed by each external tool before use.

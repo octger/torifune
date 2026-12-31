@@ -4,6 +4,33 @@ All notable changes to Torifune are documented in this file. The format is based
 
 ## [Unreleased]
 
+### Added
+
+- Optional [Deno](https://deno.com/) setup (explicit consent, SHA-256 verified): yt-dlp needs a JavaScript runtime to list all YouTube formats. Startup is not blocked without it, and it can be installed later from the Context card
+- Progress for time-range downloads and for FHD conversion
+
+### Changed
+
+- Time-range downloads include the range in the file name, for example `title (00.01.30-00.02.00) [id].mp4`
+- When only post-processing fails, the downloaded file is kept and the item is reported as completed with the error message
+- FHD conversion no longer has a fixed time limit; it is stopped only when FFmpeg makes no progress for 10 minutes
+- Split `MainViewModel` into partial classes by feature and removed unused files and code
+
+### Fixed
+
+- Analyzing a video and adding it without changing the range no longer turns the full download into a time-range download, which showed no progress and was treated as stalled after five minutes
+- The end time of the previous video is no longer applied to the next URL or to playlist items
+- Downloading another range of the same video no longer returns the previously saved file as the result
+- Closing the app before the queue has loaded no longer overwrites the saved queue with an empty one
+- Retrying or resuming an item right after canceling or pausing it no longer leaves it stuck as running
+- Audio normalization works for WebM / Ogg (Opus), and is skipped for videos with silent or no audio instead of failing
+- Partial preview downloads are no longer reused as cached previews
+- A failed yt-dlp update is reported as an error instead of "up to date"
+- yt-dlp / FFmpeg files that cannot be started are treated as not installed, and an interrupted extraction no longer leaves broken files
+- Queue lists keep the selection and scroll position while progress is updated
+- Unexpected UI errors are logged and shown instead of closing the app
+- Windows user names that contain spaces are fully masked in the debug console
+
 ## [1.1.0] - 2026-12-02
 
 ### Added (1.1.0)
@@ -32,7 +59,7 @@ All notable changes to Torifune are documented in this file. The format is based
 
 ## [1.0.0] - 2026-08-31
 
-### Added
+### Added (1.0.0)
 
 - URL and playlist analysis with selectable download formats
 - persistent concurrent download queue with pause, resume, cancel, and retry

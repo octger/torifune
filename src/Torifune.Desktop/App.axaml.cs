@@ -3,6 +3,7 @@ using System.Net.Http;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Torifune.Core.Platform;
@@ -42,9 +43,15 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.ShutdownRequested += OnShutdownRequested;
+            var viewModel = Services.GetRequiredService<MainViewModel>();
+            Dispatcher.UIThread.UnhandledException += (_, e) =>
+            {
+                viewModel.ReportUnexpectedError(e.Exception);
+                e.Handled = true;
+            };
             desktop.MainWindow = new MainWindow
             {
-                DataContext = Services.GetRequiredService<MainViewModel>(),
+                DataContext = viewModel,
             };
         }
 

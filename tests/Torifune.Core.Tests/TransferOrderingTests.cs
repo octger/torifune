@@ -39,6 +39,14 @@ public sealed class TransferOrderingTests
         }
     }
 
+    [Theory]
+    [InlineData("曲名 - Artist (00.01.30-00.02.00) [abcdefghijk].mp4")]
+    [InlineData("曲名 - Artist (00.00.30-end) [abcdefghijk].mp4")]
+    public void 区間ダウンロードの表記はアーティスト名に含めない(string name)
+    {
+        Assert.Equal(["artist"], TransferOrdering.ArtistKeys(name));
+    }
+
     [Fact]
     public void 不明なアーティストと回避不能な選択を報告する()
     {

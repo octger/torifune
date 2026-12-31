@@ -11,6 +11,14 @@ public sealed record LoudnormMeasurement(
     double InputThreshold,
     double TargetOffset)
 {
+    /// <summary>無音など、音量を測定できない音声では false。2パス目に渡せる値がない。</summary>
+    public bool IsMeasurable =>
+        double.IsFinite(InputIntegratedLoudness) &&
+        double.IsFinite(InputTruePeak) &&
+        double.IsFinite(InputLoudnessRange) &&
+        double.IsFinite(InputThreshold) &&
+        double.IsFinite(TargetOffset);
+
     /// <summary>FFmpeg のログに含まれる末尾の loudnorm JSON ブロックを読み取る。</summary>
     public static LoudnormMeasurement Parse(string ffmpegOutput)
     {
@@ -41,6 +49,12 @@ public sealed record LoudnormMeasurement(
         if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number))
         {
             return number;
+        }
+        if (value.ValueKind == JsonValueKind.String &&
+            value.GetString()?.Trim().ToLowerInvariant() is "-inf" or "inf" or "+inf" or "nan" or "-nan")
+        {
+            // 無音のとき FFmpeg は "-inf" などを出力する。
+            return double.NaN;
         }
         if (value.ValueKind == JsonValueKind.String &&
             double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number))

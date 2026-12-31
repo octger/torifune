@@ -69,6 +69,51 @@ public sealed class DownloadQueueServiceTests : IDisposable
         Assert.Equal(DownloadQueueStatus.Running, queue.Items.Single().Status);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task 停止処理が終わる前に再開しても停止後に1回だけ実行する(bool pause)
+    {
+        var ytdlp = new SlowlyStoppingYtdlpService();
+        await using var queue = CreateQueue(ytdlp);
+        var id = await queue.EnqueueAsync("restart-test", CreateOptions(1));
+        await WaitUntilAsync(() => ytdlp.Calls == 1);
+
+        if (pause)
+        {
+            await queue.PauseAsync(id);
+            await queue.ResumeAsync(id);
+        }
+        else
+        {
+            await queue.CancelAsync(id);
+            await queue.RetryAsync(id);
+        }
+
+        Assert.Equal(DownloadQueueStatus.Queued, queue.Items.Single().Status);
+        Assert.Equal(1, ytdlp.Calls);
+        ytdlp.FinishStopping();
+        await WaitUntilAsync(() => queue.Items.Single().Status == DownloadQueueStatus.Completed);
+        Assert.Equal(2, ytdlp.Calls);
+    }
+
+    [Fact]
+    public async Task 読み込む前に終了しても保存済みのキューを上書きしない()
+    {
+        var paths = new TestAppPaths(_tempDirectory);
+        Directory.CreateDirectory(paths.ConfigDirectory);
+        var file = Path.Combine(paths.ConfigDirectory, "queue.json");
+        var saved = JsonSerializer.Serialize(new[]
+        {
+            new DownloadQueueItem { Id = Guid.NewGuid(), Title = "saved", Options = CreateOptions(1) },
+        });
+        await File.WriteAllTextAsync(file, saved);
+
+        await CreateQueue(new ControlledYtdlpService()).DisposeAsync();
+
+        Assert.Equal(saved, await File.ReadAllTextAsync(file));
+    }
+
     [Fact]
     public async Task 実行中だった永続化項目は一時停止として復元する()
     {
@@ -430,6 +475,41 @@ public sealed class DownloadQueueServiceTests : IDisposable
                    Interlocked.CompareExchange(ref _maxObservedActiveCount, active, current) != current)
             {
             }
+        }
+    }
+
+    /// <summary>1回目はキャンセル後も <see cref="FinishStopping"/> まで終わらず、2回目は成功する。</summary>
+    private sealed class SlowlyStoppingYtdlpService : IYtdlpService
+    {
+        private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+        public void FinishStopping() => _stopped.TrySetResult();
+
+        public Task<MediaInfo> FetchMediaInfoAsync(string url, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public async Task<DownloadResult> DownloadAsync(
+            DownloadOptions options,
+            IProgress<DownloadProgress>? progress = null,
+            CancellationToken ct = default)
+        {
+            if (Interlocked.Increment(ref _calls) > 1)
+            {
+                return new DownloadResult(true, "movie.mp4", null);
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                await _stopped.Task;
+                throw;
+            }
+            throw new InvalidOperationException("到達しません。");
         }
     }
 

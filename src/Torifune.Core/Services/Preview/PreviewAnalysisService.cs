@@ -82,15 +82,15 @@ public sealed class PreviewAnalysisService : IPreviewAnalysisService
         var rangeFilter = BuildRangeFilter(startSeconds, endSeconds);
         var filter = $"[0:a]{rangeFilter}aformat=channel_layouts=mono," +
                      "showwavespic=s=640x160:split_channels=0[v]";
-        var result = await RunFfmpegAsync(
+        var result = await RunFfmpegToFileAsync(
             [
                 "-hide_banner", "-nostats", "-y",
                 "-i", sourcePath,
                 "-filter_complex", filter,
                 "-map", "[v]",
                 "-frames:v", "1",
-                outputPath,
             ],
+            outputPath,
             ct).ConfigureAwait(false);
 
         if (result.ExitCode != 0 || !File.Exists(outputPath))
@@ -140,15 +140,22 @@ public sealed class PreviewAnalysisService : IPreviewAnalysisService
                 $"ラウドネス解析結果(JSON)を取得できませんでした。{ex.Message}");
         }
 
-        var apply = await RunFfmpegAsync(
+        if (!measurement.IsMeasurable)
+        {
+            // 無音は正規化しないので、正規化後も元の音声と同じになる。
+            File.Copy(segmentPath, outputPath, overwrite: true);
+            return;
+        }
+
+        var apply = await RunFfmpegToFileAsync(
             [
                 "-hide_banner", "-nostats", "-y",
                 "-i", segmentPath,
                 "-map", "0:a:0",
                 "-c:a", "pcm_s16le",
                 "-af", AudioNormalizationService.BuildApplyFilter(options, measurement),
-                outputPath,
             ],
+            outputPath,
             ct).ConfigureAwait(false);
         if (apply.ExitCode != 0 || !File.Exists(outputPath))
         {
@@ -166,15 +173,15 @@ public sealed class PreviewAnalysisService : IPreviewAnalysisService
         var audioFilter = string.IsNullOrWhiteSpace(rangeFilter)
             ? "aformat=channel_layouts=mono"
             : rangeFilter + "aformat=channel_layouts=mono";
-        var result = await RunFfmpegAsync(
+        var result = await RunFfmpegToFileAsync(
             [
                 "-hide_banner", "-nostats", "-y",
                 "-i", request.SourcePath,
                 "-map", "0:a:0",
                 "-c:a", "pcm_s16le",
                 "-af", audioFilter,
-                outputPath,
             ],
+            outputPath,
             ct).ConfigureAwait(false);
         if (result.ExitCode != 0 || !File.Exists(outputPath))
         {
@@ -240,6 +247,38 @@ public sealed class PreviewAnalysisService : IPreviewAnalysisService
             ?? throw new InvalidOperationException("ラウドネス解析結果(JSON)を取得できませんでした。");
         using var document = JsonDocument.Parse(json);
         return document.RootElement.Clone();
+    }
+
+    /// <summary>完成したファイルだけを outputPath に置く。中断時の書きかけを次回のキャッシュとして使わせない。</summary>
+    private async Task<ProcessResult> RunFfmpegToFileAsync(
+        IReadOnlyList<string> arguments,
+        string outputPath,
+        CancellationToken ct)
+    {
+        var temporary = Path.Combine(
+            Path.GetDirectoryName(outputPath)!,
+            $".torifune-{Guid.NewGuid():N}{Path.GetExtension(outputPath)}");
+        try
+        {
+            var result = await RunFfmpegAsync([.. arguments, temporary], ct).ConfigureAwait(false);
+            if (result.ExitCode == 0 && File.Exists(temporary))
+            {
+                File.Move(temporary, outputPath, overwrite: true);
+            }
+            return result;
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 中止直後は FFmpeg がまだ開いていることがある。名前が重ならないので次回に影響しない。
+                _logger.LogDebug(ex, "プレビュー解析の一時ファイルを削除できません: {Path}", temporary);
+            }
+        }
     }
 
     private async Task<ProcessResult> RunFfmpegAsync(

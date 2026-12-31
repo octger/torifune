@@ -103,6 +103,9 @@ graph TD
 - 作業ファイル（名前に `.torifune-` を含むもの、yt-dlpのフォーマット別ファイル `.fNNN`、`.temp`）は取り込みと動画管理の一覧から除外する。判定は `MediaWorkFiles` に集約する。
 - ストリームの解析と選択では、カバー画像（`disposition.attached_pic`）を映像として扱わない。FFmpegの映像指定には `0:V` を使う。
 - FHD変換で別名出力する場合、既存ファイルは上書きせず `.fhd-2.mp4` から連番にする。
+- 後処理のFFmpegは `-progress pipe:1` で実行し、処理位置から割合を通知する。総時間では打ち切らず、処理位置が10分間進まない場合だけ終了する。
+- 音声がない、または無音で音量を測定できない動画は正規化を省略する。WebM / Ogg はAACを格納できないため、正規化後の音声をOpusにする。
+- ダウンロード後の後処理だけが失敗した場合は、取得済みファイルを残し、エラー内容付きの成功として扱う。
 
 ### 3.2 ソリューション構成
 
@@ -164,6 +167,7 @@ yt-dlp --ignore-config --no-warnings --skip-download --dump-single-json <URL>
 - 行頭 `[TORIFUNE];` の行のみ進捗としてパース。フィールドは `;` 区切り
 - `total_bytes` が NA の場合は `total_bytes_estimate` へフォールバック
 - 完了ファイルパスは `--print after_move:filepath` で取得
+- 区間ダウンロードはyt-dlpがFFmpegへ処理を任せ、上記の進捗行を出力しない。`--downloader-args "ffmpeg:-nostats -progress pipe:1"` でFFmpegの進捗をstdoutへ出力させ、`FfmpegSectionProgressParser` で変換する
 - 出力安定化フラグ: `--ignore-config --no-warnings --color never --encoding utf-8 --windows-filenames`(Windows時)
 - 終了コード 0 以外はエラー。stderr の `ERROR:` 行を収集しユーザー向けメッセージへ整形
 
@@ -183,7 +187,9 @@ yt-dlp --ignore-config --no-warnings --skip-download --dump-single-json <URL>
 | SponsorBlock | `--sponsorblock-mark <cats>` / `--sponsorblock-remove <cats>` |
 | プレイリスト | `--yes-playlist -I <item_spec>` / `--no-playlist` |
 | 帯域制限 | `-r <rate>` |
+| 区間 | `--download-sections *<開始>-<終了>`。出力テンプレートのID表記の前に区間を加える |
 | ffmpeg 位置 | `--ffmpeg-location <path>`(ToolManager 管理パス) |
+| JavaScriptランタイム | `--js-runtimes deno:<path>`(ToolManager が導入した場合のみ。未指定時は yt-dlp が `PATH` の Deno を探す) |
 
 ### 4.5 Cookie 連携の注意(Windows)
 
@@ -214,7 +220,8 @@ stateDiagram-v2
 
 - 一時停止は yt-dlp にネイティブ pause がないため「プロセス停止 → `-c`(continue, 既定)で再開」方式
 - 同時実行数は設定可能(既定 3)。`SemaphoreSlim` によるスロット制御
-- キューは JSON でローカル永続化し、アプリ再起動時に未完了タスクを復元
+- キューは JSON でローカル永続化し、アプリ再起動時に未完了タスクを復元。読み込みが終わる前は保存しない
+- 停止中のプロセスが終わる前に再開・再試行した項目は待機中とし、終了後に開始する
 
 ### 5.2 主要モデル
 
@@ -243,15 +250,17 @@ record DownloadOptions(FormatSelection Format, string OutputDir, string OutputTe
 
 ## 6. ツール管理(ToolManager)
 
-- 管理対象: `yt-dlp.exe`, `ffmpeg.exe`/`ffprobe.exe`
+- 管理対象: `yt-dlp.exe`, `ffmpeg.exe`/`ffprobe.exe`, `deno.exe`(任意。YouTube の形式取得に yt-dlp が使用)
 - 配置先: `%LOCALAPPDATA%\Torifune\tools\`(ポータブルモード時は exe 隣接の `tools\`)
 - 取得元:
   - yt-dlp: `https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe`
   - ffmpeg: `https://github.com/yt-dlp/FFmpeg-Builds`(yt-dlp 公式ビルド)の latest zip → 展開
+  - Deno: `https://github.com/denoland/deno/releases/latest` の zip → 展開
 - 未導入時は用途・取得元・ライセンスを画面表示し、確認チェックと「同意してダウンロード」の明示操作があるまでネットワーク取得を行わない
-- 同意しない場合もアプリは終了せず、依存ツールが必要なダウンロード機能だけを無効にする
+- 同意しない場合もアプリは終了せず、依存ツールが必要なダウンロード機能だけを無効にする。Deno だけがない場合は起動を止めず、見送った選択を設定へ保存する
 - 起動時は導入状態とローカル版を確認し、ユーザー操作でyt-dlpのstableチャネルへ更新する
-- SHA-256 チェックサム検証(yt-dlp は `SHA2-256SUMS` を検証)
+- SHA-256 チェックサム検証(yt-dlp は `SHA2-256SUMS`、Deno は `.sha256sum` を検証)
+- 導入済みかどうかは、ファイルの有無ではなくバージョンを取得できるかで判定する。zip は一時フォルダへすべて展開してから配置する
 - **同梱しない**ことで自プロダクトのライセンスを yt-dlp 公式バイナリの GPLv3+ から分離
 
 ---

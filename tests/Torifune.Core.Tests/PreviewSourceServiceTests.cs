@@ -62,6 +62,29 @@ public sealed class PreviewSourceServiceTests : IDisposable
         Assert.Equal(2, ytdlp.DownloadCallCount);
     }
 
+    [Fact]
+    public async Task 中断して残った部分ファイルはキャッシュとして使わない()
+    {
+        const string format = "bestvideo+bestaudio/best";
+        var directory = BuildCacheDirectoryPath(_url, format);
+        _cacheDirectories.Add(directory);
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, "preview-source.f134.mp4.part"), "partial");
+        await File.WriteAllTextAsync(Path.Combine(directory, "preview-source.f134.mp4.part-Frag3"), "partial");
+        await File.WriteAllTextAsync(Path.Combine(directory, "preview-source.f134.mp4.ytdl"), "partial");
+        var ytdlp = new RecordingYtdlpService();
+        var service = new PreviewSourceService(
+            ytdlp,
+            new NoOpToolManager(),
+            NullLogger<PreviewSourceService>.Instance);
+
+        var result = await service.EnsureSourceAsync(_url, format);
+
+        Assert.False(result.FromCache);
+        Assert.Equal("preview-source.mp4", Path.GetFileName(result.Path));
+        Assert.Equal(1, ytdlp.DownloadCallCount);
+    }
+
     public void Dispose()
     {
         foreach (var cacheDirectory in _cacheDirectories)

@@ -33,7 +33,7 @@ public sealed class YtdlpService : IYtdlpProcessService
     public async Task<MediaInfo> FetchMediaInfoAsync(string url, CancellationToken ct = default)
     {
         ValidateUrl(url);
-        var args = YtdlpArgumentBuilder.BuildFetchInfoArgs(url);
+        var args = YtdlpArgumentBuilder.BuildFetchInfoArgs(url, _tools.DenoPath);
 
         var stdout = new StringBuilder();
         var errorLines = new List<string>();
@@ -63,7 +63,7 @@ public sealed class YtdlpService : IYtdlpProcessService
         ValidateUrl(options.Url);
         Directory.CreateDirectory(options.OutputDirectory);
 
-        var args = YtdlpArgumentBuilder.BuildDownloadArgs(options, _tools.FfmpegDirectory);
+        var args = YtdlpArgumentBuilder.BuildDownloadArgs(options, _tools.FfmpegDirectory, _tools.DenoPath);
 
         _logger.LogInformation(
             "Download begin: url={Url}, outputDir={OutputDir}, audioOnly={AudioOnly}, normalize={Normalize}, upscaleToFhd={Upscale}, start={Start}, end={End}, format={Format}",
@@ -90,12 +90,15 @@ public sealed class YtdlpService : IYtdlpProcessService
         var formatSummary = string.IsNullOrWhiteSpace(options.FormatString)
             ? $"{options.FormatSort ?? "(既定)"}"
             : options.FormatString;
+        var sectionProgress = options.StartTimeSeconds is not null || options.EndTimeSeconds is not null
+            ? new FfmpegSectionProgressParser(options.StartTimeSeconds, options.EndTimeSeconds)
+            : null;
 
         var exitCode = await RunAsync(
             args,
             line =>
             {
-                if (YtdlpOutputParser.TryParseProgressLine(line) is { } p)
+                if ((YtdlpOutputParser.TryParseProgressLine(line) ?? sectionProgress?.TryParse(line)) is { } p)
                 {
                     progressEvents++;
                     if (lastState != p.State)
@@ -212,6 +215,7 @@ public sealed class YtdlpService : IYtdlpProcessService
                     errorLines));
         }
 
+        string? postProcessingError = null;
         if (options.NormalizeAudio || options.UpscaleToFhd || options.ExcludeExtraMediaStreams)
         {
             _logger.LogInformation(
@@ -240,15 +244,25 @@ public sealed class YtdlpService : IYtdlpProcessService
                     null,
                     null,
                     value.Message)));
-            var postProcessingResult = await _postProcessing
-                .ProcessAsync(outputPath, postProcessingOptions, postProcessingProgress, ct)
-                .ConfigureAwait(false);
-            outputPath = postProcessingResult.OutputPath;
-            _logger.LogInformation(
-                "Media post-processing end: path={Path}, normalized={Normalized}, upscaled={Upscaled}",
-                outputPath,
-                postProcessingResult.WasNormalized,
-                postProcessingResult.WasUpscaled);
+            try
+            {
+                var postProcessingResult = await _postProcessing
+                    .ProcessAsync(outputPath, postProcessingOptions, postProcessingProgress, ct)
+                    .ConfigureAwait(false);
+                outputPath = postProcessingResult.OutputPath;
+                _logger.LogInformation(
+                    "Media post-processing end: path={Path}, normalized={Normalized}, upscaled={Upscaled}",
+                    outputPath,
+                    postProcessingResult.WasNormalized,
+                    postProcessingResult.WasUpscaled);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && File.Exists(outputPath))
+            {
+                // 後処理は成功時だけ元ファイルを置き換えるので、取得済みのファイルはそのまま使える。
+                _logger.LogError(ex, "ダウンロード後の後処理に失敗: {Path}", outputPath);
+                postProcessingError =
+                    $"ダウンロードは完了しましたが、後処理に失敗しました。取得したファイルは保存されています: {ex.Message}";
+            }
         }
 
         if (!File.Exists(outputPath))
@@ -262,7 +276,7 @@ public sealed class YtdlpService : IYtdlpProcessService
         progress?.Report(new DownloadProgress(DownloadState.Finished, 100, null, null, null, null, null));
         var mediaInfo = await ProbeDownloadedMediaInfoAsync(outputPath, ct).ConfigureAwait(false);
         _logger.LogInformation("Download success: outputPath={OutputPath}", outputPath);
-        return new DownloadResult(true, outputPath, null, mediaInfo);
+        return new DownloadResult(true, outputPath, postProcessingError, mediaInfo);
     }
 
     private async Task<DownloadedMediaInfo?> ProbeDownloadedMediaInfoAsync(string? outputPath, CancellationToken ct)
