@@ -214,7 +214,7 @@ dotnet run --project src/Torifune.Desktop/Torifune.Desktop.csproj -c Debug
 ```powershell
 dotnet restore Torifune.slnx --locked-mode
 dotnet build Torifune.slnx -c Release --no-restore /nr:false
-./scripts/publish.ps1 -Version 1.1.0
+./scripts/publish.ps1 -Version 1.2.0
 ```
 
 配布用スクリプトは `artifacts/release` にwin-x64自己完結型ZIPとSHA-256チェックサムを生成します。詳細は [リリース手順](docs/releasing.md) を参照してください。

@@ -108,7 +108,7 @@ public partial class App : Application
         services.AddSingleton(_ =>
         {
             var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-            var version = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.1.0";
+            var version = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.2.0";
             client.DefaultRequestHeaders.UserAgent.ParseAdd($"Torifune/{version}");
             return client;
         });

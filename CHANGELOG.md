@@ -4,14 +4,16 @@ All notable changes to Torifune are documented in this file. The format is based
 
 ## [Unreleased]
 
-### Added
+## [1.2.0] - 2026-12-31
+
+### Added (1.2.0)
 
 - Random SD transfer progress panel showing completed / planned file counts with an overall progress bar, the current file and its progress, elapsed and estimated remaining time, and transferred size with average speed for plain copies; the window title also shows the progress, and completion, cancellation, and failure are highlighted
 - Deletion progress (`n / total`) while the destination is being reset
 - Optional [Deno](https://deno.com/) setup (explicit consent, SHA-256 verified): yt-dlp needs a JavaScript runtime to list all YouTube formats. Startup is not blocked without it, and it can be installed later from the Context card
 - Progress for time-range downloads and for FHD conversion
 
-### Changed
+### Changed (1.2.0)
 
 - Time-range downloads include the range in the file name, for example `title (00.01.30-00.02.00) [id].mp4`
 - When only post-processing fails, the downloaded file is kept and the item is reported as completed with the error message
@@ -19,7 +21,7 @@ All notable changes to Torifune are documented in this file. The format is based
 - Split `MainViewModel` into partial classes by feature and removed unused files and code
 - Builds now use the .NET 11 SDK (11.0.101, pinned in `global.json`); the app still targets .NET 10, and release packages bundle the newer .NET 10 runtime patch provided by that SDK
 
-### Fixed
+### Fixed (1.2.0)
 
 - Analyzing a video and adding it without changing the range no longer turns the full download into a time-range download, which showed no progress and was treated as stalled after five minutes
 - The end time of the previous video is no longer applied to the next URL or to playlist items
