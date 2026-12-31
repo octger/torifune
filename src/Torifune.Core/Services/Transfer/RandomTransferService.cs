@@ -206,16 +206,25 @@ public sealed class RandomTransferService(
         var copied = 0;
         var converted = 0;
         var completed = 0;
+        long completedBytes = 0;
         try
         {
             if (preview.WillReset)
             {
+                var deletionCount = preview.DestinationSnapshot.Count;
+                var deleting = 0;
                 foreach (var entry in preview.DestinationSnapshot.OrderBy(entry => entry.IsDirectory)
                              .ThenByDescending(entry => entry.Path.Length))
                 {
                     ct.ThrowIfCancellationRequested();
                     TransferFileSystem.EnsureNoLinks(entry.Path);
-                    progress?.Report(new TransferProgress(0, preview.TransferCount, 0, "既存データを削除しています..."));
+                    deleting++;
+                    progress?.Report(new TransferProgress(0, preview.TransferCount, 0,
+                        $"既存データを削除しています... ({deleting} / {deletionCount})")
+                    {
+                        Phase = TransferPhase.Deleting,
+                        TotalBytes = preview.RequiredBytes,
+                    });
                     if (entry.IsDirectory)
                     {
                         Directory.Delete(entry.Path, recursive: false);
@@ -243,7 +252,13 @@ public sealed class RandomTransferService(
                 Directory.CreateDirectory(directory);
                 var temporary = Path.Combine(directory, $".torifune-transfer-{Guid.NewGuid():N}.part");
                 void Report(double percent) => progress?.Report(new TransferProgress(
-                    completed, preview.TransferCount, percent, $"{entry.Description}: {entry.SourceName}"));
+                    completed, preview.TransferCount, percent, $"{entry.Description}: {entry.SourceName}")
+                {
+                    Phase = TransferPhase.Transferring,
+                    CurrentEntry = entry,
+                    ProcessedBytes = completedBytes + (long)(entry.EstimatedBytes * Math.Clamp(percent, 0, 100) / 100),
+                    TotalBytes = preview.RequiredBytes,
+                });
                 try
                 {
                     Report(0);
@@ -279,7 +294,13 @@ public sealed class RandomTransferService(
                         copied++;
                     }
                     completed++;
-                    progress?.Report(new TransferProgress(completed, preview.TransferCount, 0, $"完了: {entry.SourceName}"));
+                    completedBytes += entry.EstimatedBytes;
+                    progress?.Report(new TransferProgress(completed, preview.TransferCount, 0, $"完了: {entry.SourceName}")
+                    {
+                        Phase = TransferPhase.Transferring,
+                        ProcessedBytes = completedBytes,
+                        TotalBytes = preview.RequiredBytes,
+                    });
                     await report.WriteLineAsync($"DONE {RelativeName(options.DestinationDirectory, entry.Destination)}")
                         .ConfigureAwait(false);
                 }

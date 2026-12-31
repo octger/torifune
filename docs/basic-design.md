@@ -46,7 +46,7 @@ yt-dlp を利用した Windows 向け動画・音声ダウンロード GUI フ�
 | 分類 | 採用技術 | 備考 |
 | --- | --- | --- |
 | UI フレームワーク | **Avalonia 12.1.1**(FluentTheme) | Windows 10/11 x64を第一級サポート |
-| ランタイム | .NET 10 LTS | win-x64 self-contained 配布 |
+| ランタイム | .NET 10 LTS | win-x64 self-contained 配布。ビルドには `global.json` で指定した .NET 11 SDK を使用 |
 | MVVM | **CommunityToolkit.Mvvm 8.x** | ソースジェネレータ(`[ObservableProperty]`, `[RelayCommand]`) |
 | DI | Microsoft.Extensions.DependencyInjection | |
 | ローカライズ | 日本語UI | 多言語化は将来対応 |
@@ -94,6 +94,8 @@ graph TD
 - 既存ファイルを上書きしない。一時ファイルから完成後に確定し、キャンセル・失敗時は未完成分を除去する。リンク・ジャンクション経由とコピー元・転送先の重複を拒否する。
 - `TransferSettingsStore` は `transfer-settings.json` を原子的に保存する。既存の一般設定と競合させず、破壊的な選択は永続化しない。
 - サービスは単一操作に排他し、ウィンドウ終了・アプリ終了時には処理の中止とFFmpegの終了を待機する。
+- 実行中の進捗は `TransferProgress` で通知する。位置引数（完了数・予定数・処理中ファイルの割合・メッセージ）は従来どおりとし、追加情報は省略可能な `Phase`（削除・転送）、`CurrentEntry`、`ProcessedBytes` / `TotalBytes`（`EstimatedBytes` の合計）で渡す。残り時間の推定は `EstimateRemaining` に集約する。
+- `TransferStatusViewModel` は進捗パネルの表示状態（準備・削除・転送・完了・中止・失敗）と表示文字列を管理する。時刻は `TimeProvider` から取得し、経過時間は1秒周期で更新する。完了・中止・失敗後に遅れて届いた進捗通知は反映しない。
 - オプション、制限、元スクリプトとの差異は [READMEのランダムSD転送](../README.md#ランダムsd転送) を参照する。
 
 ### 後処理と動画管理の整合性
